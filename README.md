@@ -27,7 +27,9 @@
 
 ## Two independent gates. Zero blind trust.
 
-<img src="writeup/architecture.png" width="100%" alt="Arcus inline data-plane architecture showing Outbound Action Gate (Identity, Strict Relay, Policy, Action Checks, Decision Engine), Inbound Poison Gate (Output Scan, Field-Level Sanitise & Quarantine), Step-Up Approver, Adaptive Trust, and Tamper-Evident Evidence Plane.">
+![Arcus architecture: deterministic gateway workflow separated from the CPU ONNX ML detection engine](writeup/arcus-arch.png)
+
+[Editable draw.io source](writeup/arcus-arch.drawio)
 
 Every MCP `tools/call` traverses **two independent enforcement gates** inside an offline, read-only distroless container (zero outbound internet egress):
 
