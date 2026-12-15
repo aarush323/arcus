@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -645,8 +646,24 @@ func (ch *stdioChild) shutdown() {
 	})
 }
 
+// stderrSecretPatterns redacts common credential formats from child stderr before logging (ARC-10).
+var (
+	reStderrBearer = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{4,}`)
+	reStderrJWT    = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`)
+	reStderrTokens = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{12,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16})\b`)
+	reStderrKV     = regexp.MustCompile(`(?i)\b(password|passwd|pwd|token|secret|api_key|apikey|access_key|client_secret|authorization)\s*([=:])\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)`)
+)
+
+func redactStderr(line string) string {
+	s := reStderrBearer.ReplaceAllString(line, "Bearer [REDACTED]")
+	s = reStderrJWT.ReplaceAllString(s, "[REDACTED]")
+	s = reStderrTokens.ReplaceAllString(s, "[REDACTED]")
+	s = reStderrKV.ReplaceAllString(s, "${1}${2}[REDACTED]")
+	return s
+}
+
 // drainStderr continuously reads child stderr and logs lines prefixed with the child key,
-// capped at StderrBytesPerSec so noisy children cannot flood broker logs (PROXY D3).
+// redacting secrets/tokens and capping at StderrBytesPerSec so noisy children cannot flood broker logs (PROXY D3, ARC-10).
 func (ch *stdioChild) drainStderr(stderr io.Reader) {
 	br := bufio.NewReaderSize(stderr, 8<<10)
 	capPerSec := ch.parent.cfg.StderrBytesPerSec
@@ -662,7 +679,11 @@ func (ch *stdioChild) drainStderr(stderr io.Reader) {
 				logged = 0
 			}
 			if logged < capPerSec {
-				msg := strings.TrimRight(line, "\r\n")
+				raw := strings.TrimRight(line, "\r\n")
+				if len(raw) > 64<<10 {
+					raw = raw[:64<<10]
+				}
+				msg := redactStderr(raw)
 				if len(msg) > capPerSec-logged {
 					msg = msg[:capPerSec-logged]
 				}

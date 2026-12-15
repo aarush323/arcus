@@ -3,6 +3,7 @@ package soc
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aarush323/zscalerthon/internal/tlsutil"
 )
 
 var (
@@ -27,22 +30,38 @@ var stageOrder = []string{
 // else degrades to an honest "unavailable" panel rather than an error.
 type metricsFetcher struct {
 	url    string
+	token  string
 	client *http.Client
 	mu     sync.Mutex
 	status LatencyStatus
 }
 
-func newMetricsFetcher(url string) *metricsFetcher {
+func newMetricsFetcher(url, caPath, certPath, keyPath, token string) (*metricsFetcher, error) {
 	f := &metricsFetcher{
 		url:    url,
+		token:  token,
 		client: &http.Client{Timeout: 2 * time.Second},
 		status: LatencyStatus{Detail: "not configured", Stages: []StageLatency{}},
+	}
+	if caPath != "" || certPath != "" || keyPath != "" {
+		tlsCfg, err := tlsutil.ClientConfig(caPath, certPath, keyPath, "")
+		if err != nil {
+			return nil, fmt.Errorf("soc: metrics TLS: %w", err)
+		}
+		tr, ok := http.DefaultTransport.(*http.Transport)
+		if ok {
+			cloned := tr.Clone()
+			cloned.TLSClientConfig = tlsCfg
+			f.client.Transport = cloned
+		} else {
+			f.client.Transport = &http.Transport{TLSClientConfig: tlsCfg}
+		}
 	}
 	if url != "" {
 		f.status.Detail = "waiting for first scrape"
 		f.status.Source = url
 	}
-	return f
+	return f, nil
 }
 
 func (f *metricsFetcher) refresh(ctx context.Context) {
@@ -56,6 +75,9 @@ func (f *metricsFetcher) refresh(ctx context.Context) {
 	}
 	// The broker serves JSON unless the client asks for Prometheus text (PROXY D17); ask explicitly.
 	req.Header.Set("Accept", "application/json")
+	if f.token != "" {
+		req.Header.Set("Authorization", "Bearer "+f.token)
+	}
 	resp, err := f.client.Do(req)
 	if err != nil {
 		f.set(LatencyStatus{Source: f.url, Detail: "metrics unreachable", Stages: []StageLatency{}})

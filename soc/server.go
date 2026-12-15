@@ -1,8 +1,13 @@
 package soc
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aarush323/zscalerthon/internal/tlsutil"
 )
 
 //go:embed web/index.html
@@ -26,6 +33,45 @@ var pageHTML []byte
 //go:embed web/assets/*.woff2 web/assets/*.jpg
 var assetFS embed.FS
 
+var (
+	landingCSP = buildCSP(landingHTML)
+	pageCSP    = buildCSP(pageHTML)
+)
+
+// buildCSP hashes the page's inline script blocks so script-src does not need
+// 'unsafe-inline' while the embedded dashboard keeps working unchanged.
+func buildCSP(page []byte) string {
+	var hashes []string
+	rest := page
+	for {
+		start := bytes.Index(rest, []byte("<script"))
+		if start < 0 {
+			break
+		}
+		openEnd := bytes.IndexByte(rest[start:], '>')
+		if openEnd < 0 {
+			break
+		}
+		tag := string(rest[start : start+openEnd+1])
+		bodyStart := start + openEnd + 1
+		closeAt := bytes.Index(rest[bodyStart:], []byte("</script>"))
+		if closeAt < 0 {
+			break
+		}
+		body := rest[bodyStart : bodyStart+closeAt]
+		if strings.EqualFold(strings.TrimSpace(tag), "<script>") {
+			sum := sha256.Sum256(body)
+			hashes = append(hashes, "'sha256-"+base64.StdEncoding.EncodeToString(sum[:])+"'")
+		}
+		rest = rest[bodyStart+closeAt+len("</script>"):]
+	}
+	scriptSrc := "script-src 'none'"
+	if len(hashes) > 0 {
+		scriptSrc = "script-src " + strings.Join(hashes, " ")
+	}
+	return "default-src 'none'; style-src 'unsafe-inline'; " + scriptSrc + "; img-src 'self' data:; font-src 'self'; connect-src 'self'"
+}
+
 // Options configures the dashboard process (cmd/zt-soc parses the flags).
 type Options struct {
 	AuditPath         string
@@ -36,6 +82,17 @@ type Options struct {
 	MetricsURL        string
 	Logger            *slog.Logger
 	PollInterval      time.Duration
+
+	TLSCertPath      string
+	TLSKeyPath       string
+	TLSClientCAPath  string
+	AuthToken        string
+	AuthTokenPath    string
+	MetricsCAPath    string
+	MetricsCertPath  string
+	MetricsKeyPath   string
+	MetricsToken     string
+	MetricsTokenPath string
 }
 
 // Server wires the tailer, the in-memory store, the verifier and the HTTP API.
@@ -55,6 +112,26 @@ func New(opts Options) (*Server, error) {
 	if opts.PollInterval <= 0 {
 		opts.PollInterval = 5 * time.Second
 	}
+	if (opts.TLSCertPath == "") != (opts.TLSKeyPath == "") {
+		return nil, errors.New("soc: TLS cert and key must be set together")
+	}
+	if opts.TLSClientCAPath != "" && opts.TLSCertPath == "" {
+		return nil, errors.New("soc: TLS client CA requires TLS cert and key")
+	}
+	authToken, err := resolveToken(opts.AuthToken, opts.AuthTokenPath, "auth token")
+	if err != nil {
+		return nil, err
+	}
+	metricsToken, err := resolveToken(opts.MetricsToken, opts.MetricsTokenPath, "metrics token")
+	if err != nil {
+		return nil, err
+	}
+	opts.AuthToken = authToken
+	opts.MetricsToken = metricsToken
+	metrics, err := newMetricsFetcher(opts.MetricsURL, opts.MetricsCAPath, opts.MetricsCertPath, opts.MetricsKeyPath, metricsToken)
+	if err != nil {
+		return nil, err
+	}
 	log := opts.Logger
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -62,10 +139,21 @@ func New(opts Options) (*Server, error) {
 	return &Server{
 		store:     newStore(),
 		integrity: newIntegrityChecker(opts.AuditPath, opts.PubkeyPath, opts.CheckpointDir, opts.WitnessPubkeyPath, opts.AnchorDir),
-		metrics:   newMetricsFetcher(opts.MetricsURL),
+		metrics:   metrics,
 		opts:      opts,
 		log:       log,
 	}, nil
+}
+
+func resolveToken(value, path, label string) (string, error) {
+	if value != "" || path == "" {
+		return value, nil
+	}
+	tok, err := tlsutil.ReadTokenFile(path)
+	if err != nil {
+		return "", fmt.Errorf("soc: read %s: %w", label, err)
+	}
+	return tok, nil
 }
 
 // Start launches the read-only tailer and the 5-second refresh loops.
@@ -87,21 +175,45 @@ func (s *Server) Start(ctx context.Context) {
 // Handler returns the complete HTTP handler (page, SSE, JSON API).
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", s.handlePage)
-	mux.HandleFunc("/console", s.handlePage)
-	mux.HandleFunc("/events", s.handleEvents)
-	mux.HandleFunc("/api/summary", s.handleSummary)
-	mux.HandleFunc("/api/record/", s.handleRecord)
-	mux.HandleFunc("/assets/", handleAsset)
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+	app := http.NewServeMux()
+	app.HandleFunc("/", s.handlePage)
+	app.HandleFunc("/console", s.handlePage)
+	app.HandleFunc("/events", s.handleEvents)
+	app.HandleFunc("/api/summary", s.handleSummary)
+	app.HandleFunc("/api/record/", s.handleRecord)
+	app.HandleFunc("/assets/", handleAsset)
+	mux.Handle("/healthz", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", http.MethodGet)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		writeJSON(w, map[string]string{"status": "ok"})
-	})
+	}))
+	mux.Handle("/", s.requireAuth(app))
 	return mux
+}
+
+// requireAuth protects the dashboard, API and assets with a bearer token or
+// HTTP Basic auth (token as password) when an auth token is configured.
+func (s *Server) requireAuth(next http.Handler) http.Handler {
+	token := s.opts.AuthToken
+	if token == "" {
+		return next
+	}
+	want := []byte(token)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if tlsutil.CheckBearer(r.Header.Get("Authorization"), token) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if _, pass, ok := r.BasicAuth(); ok && subtle.ConstantTimeCompare([]byte(pass), want) == 1 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="arcus-soc"`)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	})
 }
 
 // Run starts background workers and serves until ctx is cancelled.
@@ -109,10 +221,19 @@ func (s *Server) Run(ctx context.Context, listen string) error {
 	if listen == "" {
 		listen = "127.0.0.1:8090"
 	}
+	var tlsCfg *tls.Config
+	if s.opts.TLSCertPath != "" {
+		cfg, err := tlsutil.ServerConfig(s.opts.TLSCertPath, s.opts.TLSKeyPath, s.opts.TLSClientCAPath, s.opts.TLSClientCAPath != "")
+		if err != nil {
+			return err
+		}
+		tlsCfg = cfg
+	}
 	s.Start(ctx)
 	srv := &http.Server{
 		Addr:              listen,
 		Handler:           s.Handler(),
+		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20,
@@ -127,7 +248,12 @@ func (s *Server) Run(ctx context.Context, listen string) error {
 		case <-done:
 		}
 	}()
-	err := srv.ListenAndServe()
+	var err error
+	if tlsCfg != nil {
+		err = srv.ListenAndServeTLS("", "")
+	} else {
+		err = srv.ListenAndServe()
+	}
 	close(done)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
@@ -154,7 +280,11 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'")
+	csp := pageCSP
+	if r.URL.Path == "/" {
+		csp = landingCSP
+	}
+	w.Header().Set("Content-Security-Policy", csp)
 	_, _ = w.Write(page)
 }
 

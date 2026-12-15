@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
+	"github.com/aarush323/zscalerthon/internal/tlsutil"
 	"github.com/aarush323/zscalerthon/sim/data"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -179,23 +181,49 @@ func (s *Service) Close() error {
 
 // Handler serves MCP Streamable HTTP at /mcp and /, plus a health endpoint.
 func (s *Service) Handler() http.Handler {
+	return s.HandlerWithAuth("", "")
+}
+
+// HandlerWithAuth serves MCP Streamable HTTP at /mcp and / protected by optional
+// mTLS client CN and/or bearer token authentication (ARC-14), plus a minimal /healthz endpoint.
+func (s *Service) HandlerWithAuth(requireCN, bearerToken string) http.Handler {
 	stream := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return s.MCP
 	}, &mcp.StreamableHTTPOptions{DisableLocalhostProtection: true, Stateless: s.servesStateless()})
-	withIdempotency := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var mcpHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if key := strings.TrimSpace(r.Header.Get("X-Idempotency-Key")); key != "" {
 			r = r.WithContext(WithIdempotencyKey(r.Context(), key))
 		}
 		stream.ServeHTTP(w, r)
 	})
+	if requireCN != "" || bearerToken != "" {
+		mcpHandler = tlsutil.RequireAuth(requireCN, bearerToken, mcpHandler)
+	}
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", withIdempotency)
-	mux.Handle("/", withIdempotency)
+	mux.Handle("/mcp", mcpHandler)
+	mux.Handle("/", mcpHandler)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"ok":true,"tools":%d}`, len(s.Catalog.Tools))
 	})
 	return mux
+}
+
+// IsLoopbackAddr reports whether addr binds strictly to a loopback host (127.0.0.1, ::1, or localhost).
+func IsLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Call invokes a tool directly, bypassing transport but using the same

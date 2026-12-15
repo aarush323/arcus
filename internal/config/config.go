@@ -24,25 +24,38 @@ type Proxy struct {
 	UpstreamURL        string
 	UpstreamCmd        []string // JSON argv
 	UpstreamEnvPass    []string
-	UpstreamTokenPath  string
-	UpstreamTokenDir   string // ZT_UPSTREAM_TOKEN_DIR: per-agent upstream credentials <agentID>.token (TM-21 S2)
-	CallTimeout        time.Duration
-	MaxInflight        int           // ZT_MAX_INFLIGHT: upstream-bound requests in flight across all agents (THREAT_MODEL TM-31)
-	MaxInflightAgent   int           // ZT_MAX_INFLIGHT_PER_AGENT
-	MaxSessions        int           // ZT_MAX_SESSIONS: downstream Mcp-Session-Id entries (THREAT_MODEL TM-33)
-	MaxSessionsAgent   int           // ZT_MAX_SESSIONS_PER_AGENT
-	SessionIdleTTL     time.Duration // ZT_SESSION_IDLE_TTL
-	QuarantineDir      string
-	QuarantineMaxBytes int64
-	ShutdownGrace      time.Duration
-	AdminAddr          string
-	LogLevel           string
-	BrokerID           string
-	Approver           string // sandbox | deny
-	ApproverURL        string
-	AgentTokenFromEnv  string // stdio downstream: ZT_AGENT_TOKEN
-	TLSCertPath        string // ZT_TLS_CERT_PATH: serve the MCP endpoint over TLS (PROXY D12)
-	TLSKeyPath         string // ZT_TLS_KEY_PATH: private key for TLSCertPath
+	UpstreamTokenPath    string
+	UpstreamTokenDir     string // ZT_UPSTREAM_TOKEN_DIR: per-agent upstream credentials <agentID>.token (TM-21 S2)
+	UpstreamCAPath       string // ZT_UPSTREAM_CA_PATH: CA bundle for verifying HTTPS/mTLS upstream
+	UpstreamCertPath     string // ZT_UPSTREAM_CERT_PATH: mTLS client cert presented to upstream
+	UpstreamKeyPath      string // ZT_UPSTREAM_KEY_PATH: mTLS client private key for UpstreamCertPath
+	CallTimeout          time.Duration
+	MaxInflight          int           // ZT_MAX_INFLIGHT: upstream-bound requests in flight across all agents (THREAT_MODEL TM-31)
+	MaxInflightAgent     int           // ZT_MAX_INFLIGHT_PER_AGENT
+	MaxSessions          int           // ZT_MAX_SESSIONS: downstream Mcp-Session-Id entries (THREAT_MODEL TM-33)
+	MaxSessionsAgent     int           // ZT_MAX_SESSIONS_PER_AGENT
+	SessionIdleTTL       time.Duration // ZT_SESSION_IDLE_TTL
+	QuarantineDir        string
+	QuarantineMaxBytes   int64
+	ShutdownGrace        time.Duration
+	AdminAddr            string
+	AdminTLSCertPath     string // ZT_ADMIN_TLS_CERT_PATH: serve admin listener over TLS (ARC-03)
+	AdminTLSKeyPath      string // ZT_ADMIN_TLS_KEY_PATH: private key for AdminTLSCertPath
+	AdminTLSClientCAPath string // ZT_ADMIN_TLS_CLIENT_CA_PATH: CA bundle for admin mTLS clients
+	AdminTokenPath       string // ZT_ADMIN_TOKEN_PATH: bearer token file protecting admin endpoints
+	LogLevel             string
+	BrokerID             string
+	Approver             string // sandbox | deny
+	ApproverURL          string
+	ApproverPubkeyPath   string // ZT_APPROVER_PUBKEY_PATH: Ed25519 pubkey/keyring for signed step-up receipts (ARC-02)
+	ApproverCAPath       string // ZT_APPROVER_CA_PATH: CA bundle for verifying HTTPS/mTLS approver
+	ApproverCertPath     string // ZT_APPROVER_CERT_PATH: mTLS client cert presented to approver
+	ApproverKeyPath      string // ZT_APPROVER_KEY_PATH: mTLS client private key for ApproverCertPath
+	AgentTokenFromEnv    string // stdio downstream: ZT_AGENT_TOKEN
+	TLSCertPath          string // ZT_TLS_CERT_PATH: serve the MCP endpoint over TLS (PROXY D12)
+	TLSKeyPath           string // ZT_TLS_KEY_PATH: private key for TLSCertPath
+	TLSClientCAPath      string // ZT_TLS_CLIENT_CA_PATH: CA bundle for verifying downstream mTLS client certs
+	TLSRequireClientCert bool   // ZT_TLS_REQUIRE_CLIENT_CERT: enforce mTLS client cert on downstream listener
 }
 
 // Identity holds the token verification settings (PROXY D7, D16).
@@ -80,6 +93,7 @@ type Audit struct {
 	RotateBytes         int64
 	AnchorDir           string
 	WitnessSock         string
+	WitnessPubkeyPath   string
 	Format              string // native | sandbox
 	IncludeRedactedArgs bool
 }
@@ -137,6 +151,12 @@ func Load(get Lookup) (*Config, error) {
 	p.UpstreamEnvPass = r.list("ZT_UPSTREAM_ENV_PASSTHROUGH")
 	p.UpstreamTokenPath = r.str("ZT_UPSTREAM_TOKEN_PATH", "")
 	p.UpstreamTokenDir = r.str("ZT_UPSTREAM_TOKEN_DIR", "")
+	p.UpstreamCAPath = r.str("ZT_UPSTREAM_CA_PATH", "")
+	p.UpstreamCertPath = r.str("ZT_UPSTREAM_CERT_PATH", "")
+	p.UpstreamKeyPath = r.str("ZT_UPSTREAM_KEY_PATH", "")
+	if (p.UpstreamCertPath == "") != (p.UpstreamKeyPath == "") {
+		r.errs = append(r.errs, errors.New("ZT_UPSTREAM_CERT_PATH and ZT_UPSTREAM_KEY_PATH must be set together, or neither"))
+	}
 	p.CallTimeout = r.dur("ZT_CALL_TIMEOUT", 28*time.Second)
 	p.MaxInflight = int(r.int64("ZT_MAX_INFLIGHT", 256))
 	p.MaxInflightAgent = int(r.int64("ZT_MAX_INFLIGHT_PER_AGENT", 32))
@@ -147,9 +167,26 @@ func Load(get Lookup) (*Config, error) {
 	p.QuarantineMaxBytes = r.int64("ZT_QUARANTINE_MAX_BYTES", 256<<20)
 	p.ShutdownGrace = r.dur("ZT_SHUTDOWN_GRACE", 10*time.Second)
 	p.AdminAddr = r.str("ZT_ADMIN_ADDR", "127.0.0.1:9090")
+	p.AdminTLSCertPath = r.str("ZT_ADMIN_TLS_CERT_PATH", "")
+	p.AdminTLSKeyPath = r.str("ZT_ADMIN_TLS_KEY_PATH", "")
+	if (p.AdminTLSCertPath == "") != (p.AdminTLSKeyPath == "") {
+		r.errs = append(r.errs, errors.New("ZT_ADMIN_TLS_CERT_PATH and ZT_ADMIN_TLS_KEY_PATH must be set together, or neither"))
+	}
+	p.AdminTLSClientCAPath = r.str("ZT_ADMIN_TLS_CLIENT_CA_PATH", "")
+	if p.AdminTLSClientCAPath != "" && p.AdminTLSCertPath == "" {
+		r.errs = append(r.errs, errors.New("ZT_ADMIN_TLS_CLIENT_CA_PATH requires ZT_ADMIN_TLS_CERT_PATH and ZT_ADMIN_TLS_KEY_PATH"))
+	}
+	p.AdminTokenPath = r.str("ZT_ADMIN_TOKEN_PATH", "")
 	p.LogLevel = r.oneOf("ZT_LOG_LEVEL", "info", "debug", "info", "warn", "error")
 	p.BrokerID = r.str("ZT_BROKER_ID", "")
 	p.ApproverURL = r.str("ZT_APPROVER_URL", "")
+	p.ApproverPubkeyPath = r.str("ZT_APPROVER_PUBKEY_PATH", "")
+	p.ApproverCAPath = r.str("ZT_APPROVER_CA_PATH", "")
+	p.ApproverCertPath = r.str("ZT_APPROVER_CERT_PATH", "")
+	p.ApproverKeyPath = r.str("ZT_APPROVER_KEY_PATH", "")
+	if (p.ApproverCertPath == "") != (p.ApproverKeyPath == "") {
+		r.errs = append(r.errs, errors.New("ZT_APPROVER_CERT_PATH and ZT_APPROVER_KEY_PATH must be set together, or neither"))
+	}
 	defApprover := "deny"
 	if p.ApproverURL != "" {
 		defApprover = "sandbox"
@@ -160,6 +197,14 @@ func Load(get Lookup) (*Config, error) {
 	p.TLSKeyPath = r.str("ZT_TLS_KEY_PATH", "")
 	if (p.TLSCertPath == "") != (p.TLSKeyPath == "") {
 		r.errs = append(r.errs, errors.New("ZT_TLS_CERT_PATH and ZT_TLS_KEY_PATH must be set together, or neither"))
+	}
+	p.TLSClientCAPath = r.str("ZT_TLS_CLIENT_CA_PATH", "")
+	if p.TLSClientCAPath != "" && p.TLSCertPath == "" {
+		r.errs = append(r.errs, errors.New("ZT_TLS_CLIENT_CA_PATH requires ZT_TLS_CERT_PATH and ZT_TLS_KEY_PATH"))
+	}
+	p.TLSRequireClientCert = r.boolean("ZT_TLS_REQUIRE_CLIENT_CERT", false)
+	if p.TLSRequireClientCert && p.TLSClientCAPath == "" {
+		r.errs = append(r.errs, errors.New("ZT_TLS_REQUIRE_CLIENT_CERT requires ZT_TLS_CLIENT_CA_PATH"))
 	}
 
 	id := &c.Identity
@@ -192,6 +237,7 @@ func Load(get Lookup) (*Config, error) {
 	a.RotateBytes = r.int64("ZT_AUDIT_ROTATE_BYTES", 64<<20)
 	a.AnchorDir = r.str("ZT_AUDIT_ANCHOR_DIR", "")
 	a.WitnessSock = r.str("ZT_AUDIT_WITNESS_SOCK", "")
+	a.WitnessPubkeyPath = r.str("ZT_AUDIT_WITNESS_PUBKEY_PATH", "")
 	a.Format = r.oneOf("ZT_AUDIT_FORMAT", "native", "native", "sandbox")
 	a.IncludeRedactedArgs = r.boolean("ZT_AUDIT_INCLUDE_REDACTED_ARGS", false)
 

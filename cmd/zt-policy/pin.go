@@ -15,6 +15,7 @@ import (
 	"github.com/aarush323/zscalerthon/internal/jsonrpc"
 	"github.com/aarush323/zscalerthon/internal/mcp"
 	"github.com/aarush323/zscalerthon/internal/pin"
+	"github.com/aarush323/zscalerthon/internal/tlsutil"
 )
 
 // pinToolResult is the `tools/list` answer this command reads: only the names and definitions matter.
@@ -156,6 +157,14 @@ func listUpstream(rawURL string, timeout time.Duration, stderr io.Writer) ([][]b
 		return nil, []error{fmt.Errorf("invalid upstream URL %q", rawURL)}
 	}
 	client := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if ca, cert, key := os.Getenv("ZT_UPSTREAM_CA_PATH"), os.Getenv("ZT_UPSTREAM_CERT_PATH"), os.Getenv("ZT_UPSTREAM_KEY_PATH"); ca != "" || cert != "" || key != "" {
+		tlsCfg, terr := tlsutil.ClientConfig(ca, cert, key, "")
+		if terr != nil {
+			fmt.Fprintf(stderr, "pin: upstream TLS config: %v\n", terr)
+			return nil, []error{terr}
+		}
+		client.Transport = &http.Transport{TLSClientConfig: tlsCfg}
+	}
 	var errs []error
 	for _, version := range []string{mcp.V20260728, mcp.V20251125} {
 		out, pageErrs := walkUpstream(client, rawURL, version)

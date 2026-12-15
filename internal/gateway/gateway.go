@@ -44,10 +44,12 @@ type Quarantine interface {
 // ApprovalRequest is what the approver sees (PROXY D11): never raw arguments.
 type ApprovalRequest struct {
 	DecisionID    string            `json:"decision_id"`
+	Nonce         string            `json:"nonce,omitempty"`
 	AgentID       string            `json:"agent_id"`
 	Tool          string            `json:"tool"`
 	ArgsSHA256    string            `json:"args_sha256"`
 	ArgsShape     map[string]string `json:"args_shape"`
+	PolicyDigest  string            `json:"policy_digest,omitempty"`
 	ResourceClass string            `json:"resource_class"`
 	RiskMilli     int               `json:"risk_milli"`
 	Reason        string            `json:"reason"`
@@ -55,11 +57,28 @@ type ApprovalRequest struct {
 	ExpiresAt     time.Time         `json:"expires_at"`
 }
 
+// ApprovalReceipt is a cryptographically signed, single-use receipt binding an
+// approval decision to the exact request, policy digest, and expiry (ARC-02).
+type ApprovalReceipt struct {
+	DecisionID   string `json:"decision_id"`
+	Nonce        string `json:"nonce"`
+	AgentID      string `json:"agent_id"`
+	Tool         string `json:"tool"`
+	ArgsSHA256   string `json:"args_sha256"`
+	PolicyDigest string `json:"policy_digest"`
+	Approved     bool   `json:"approved"`
+	ApproverID   string `json:"approver_id"`
+	ExpiresAt    string `json:"expires_at"`
+	KeyID        string `json:"key_id,omitempty"`
+	Signature    string `json:"signature"`
+}
+
 // ApprovalAnswer is the approver's decision.
 type ApprovalAnswer struct {
-	Approved   bool   `json:"approved"`
-	ApproverID string `json:"approver_id"`
-	Reason     string `json:"reason"`
+	Approved   bool             `json:"approved"`
+	ApproverID string           `json:"approver_id"`
+	Reason     string           `json:"reason"`
+	Receipt    *ApprovalReceipt `json:"receipt,omitempty"`
 }
 
 // Approver decides STEP-UP requests (PROXY D11).
@@ -182,6 +201,14 @@ func (g *Gateway) newDecisionID() string {
 
 func (g *Gateway) newOperationID() string {
 	return g.newUniqueID("op")
+}
+
+func newApprovalNonce() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
 }
 
 // reqCtx carries everything known about one inbound request as it moves through the stages.

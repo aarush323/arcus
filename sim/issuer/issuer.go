@@ -180,6 +180,14 @@ func (i *Issuer) MintAt(agent, taskID string, now time.Time) (string, error) {
 	return i.Sign(claims, jwt.SigningMethodEdDSA, i.private, map[string]any{"kid": i.KeyID, "typ": i.Typ})
 }
 
+// MintWithCertThumbprint mints a valid token carrying the RFC 8705
+// cnf.x5t#S256 certificate confirmation claim.
+func (i *Issuer) MintWithCertThumbprint(agent, taskID, thumbprint string) (string, error) {
+	claims := i.Claims(agent, taskID, time.Now().UTC())
+	claims["cnf"] = map[string]any{"x5t#S256": thumbprint}
+	return i.Sign(claims, jwt.SigningMethodEdDSA, i.private, map[string]any{"kid": i.KeyID, "typ": i.Typ})
+}
+
 // Sign marshals and signs claims with the supplied method and key. Header
 // values override the defaults, enabling the malformed-header attack variants.
 func (i *Issuer) Sign(claims jwt.MapClaims, method jwt.SigningMethod, key any, header map[string]any) (string, error) {

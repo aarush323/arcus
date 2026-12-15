@@ -5,8 +5,10 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/aarush323/zscalerthon/internal/gateway"
 	"github.com/aarush323/zscalerthon/internal/jsonrpc"
 	"github.com/aarush323/zscalerthon/internal/mcp"
+	"github.com/aarush323/zscalerthon/internal/tlsutil"
 )
 
 // TestHTTPClient_DeadlineExceededPreserved (ARC-16 companion bug 1): HTTP timeouts during request round-trip,
@@ -179,5 +182,74 @@ func TestHTTPClient_ForwardsIdempotencyKeyHeader(t *testing.T) {
 	}
 	if hasHeader.Load() {
 		t.Fatalf("X-Idempotency-Key unexpectedly present: %q", lastKey.Load())
+	}
+}
+
+func TestMultiClient_MTLS(t *testing.T) {
+	dir := t.TempDir()
+	caCert := filepath.Join(dir, "ca.crt")
+	caKey := filepath.Join(dir, "ca.key")
+	if err := tlsutil.GenerateCA(caCert, caKey, "arcus-test-ca"); err != nil {
+		t.Fatal(err)
+	}
+	srvCert := filepath.Join(dir, "up.crt")
+	srvKey := filepath.Join(dir, "up.key")
+	if err := tlsutil.IssueLeaf(caCert, caKey, srvCert, srvKey, "acmesim", []string{"localhost"}, []net.IP{net.ParseIP("127.0.0.1")}, true, false); err != nil {
+		t.Fatal(err)
+	}
+	brokerCert := filepath.Join(dir, "broker.crt")
+	brokerKey := filepath.Join(dir, "broker.key")
+	if err := tlsutil.IssueLeaf(caCert, caKey, brokerCert, brokerKey, "broker", nil, nil, false, true); err != nil {
+		t.Fatal(err)
+	}
+
+	srvTLS, err := tlsutil.ServerConfig(srvCert, srvKey, caCert, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := tlsutil.RequireAuth("broker", "", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(jsonrpc.Response(jsonrpc.StringID("u-mtls"), jsontext.Value(`{"ok":true}`)).Encode())
+	}))
+	ts := httptest.NewUnstartedServer(handler)
+	ts.TLS = srvTLS
+	ts.StartTLS()
+	defer ts.Close()
+
+	clientTLS, err := tlsutil.ClientConfig(caCert, brokerCert, brokerKey, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mc, err := NewMultiClient(MultiConfig{URL: ts.URL, TLSConfig: clientTLS})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mc.CloseIdleConnections()
+
+	resp, err := mc.Send(context.Background(), gateway.UpstreamRequest{
+		Principal: core.Principal{AgentID: "finance"},
+		Era:       core.Era{Version: mcp.V20251125},
+		Msg:       &jsonrpc.Message{Kind: jsonrpc.KindRequest, ID: jsonrpc.StringID("u-mtls"), Method: "tools/list"},
+	}, nil)
+	if err != nil || resp.Msg == nil {
+		t.Fatalf("mTLS Send failed: resp=%+v err=%v", resp, err)
+	}
+
+	// Without client cert, TLS handshake fails.
+	noCertTLS, err := tlsutil.ClientConfig(caCert, "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcNoCert, err := NewMultiClient(MultiConfig{URL: ts.URL, TLSConfig: noCertTLS})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mcNoCert.CloseIdleConnections()
+	if _, err := mcNoCert.Send(context.Background(), gateway.UpstreamRequest{
+		Principal: core.Principal{AgentID: "finance"},
+		Era:       core.Era{Version: mcp.V20251125},
+		Msg:       &jsonrpc.Message{Kind: jsonrpc.KindRequest, ID: jsonrpc.StringID("u-mtls"), Method: "tools/list"},
+	}, nil); err == nil {
+		t.Fatal("expected mTLS failure without client certificate")
 	}
 }

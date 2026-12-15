@@ -2,11 +2,23 @@ package approver
 
 import (
 	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/aarush323/zscalerthon/internal/approve"
+	"github.com/aarush323/zscalerthon/internal/gateway"
 )
 
 func sampleRequest() Request {
@@ -126,5 +138,84 @@ func TestHTTPContract(t *testing.T) {
 	defer health.Body.Close()
 	if health.StatusCode != http.StatusOK {
 		t.Fatalf("healthz status = %d", health.StatusCode)
+	}
+}
+
+func TestSignedReceiptEndToEnd(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+
+	// Exercise LoadPrivateKey with PKCS8 PEM, base64, and hex.
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemPath := filepath.Join(dir, "key.pem")
+	b64Path := filepath.Join(dir, "key.b64")
+	hexPath := filepath.Join(dir, "key.hex")
+	if err := os.WriteFile(pemPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(b64Path, []byte(base64.StdEncoding.EncodeToString(priv)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hexPath, []byte(hex.EncodeToString(priv)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{pemPath, b64Path, hexPath} {
+		loaded, err := LoadPrivateKey(p)
+		if err != nil {
+			t.Fatalf("LoadPrivateKey(%s): %v", p, err)
+		}
+		if !bytes.Equal(loaded, priv) {
+			t.Fatalf("LoadPrivateKey(%s) mismatch", p)
+		}
+	}
+
+	pubPath := filepath.Join(dir, "approver.pub")
+	if err := WritePublicKeyPEM(pubPath, pub); err != nil {
+		t.Fatal(err)
+	}
+
+	a, err := New(ModeApproveAll, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetSigningKey("approver-test", priv); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(a.Handler())
+	defer ts.Close()
+
+	client, err := approve.NewHTTPWithConfig(approve.HTTPConfig{
+		URL:           ts.URL + "/approve",
+		PubkeyPath:    pubPath,
+		RequireSigned: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := gateway.ApprovalRequest{
+		DecisionID:   "dec_e2e_1",
+		Nonce:        "00112233445566778899aabbccddeeff",
+		AgentID:      "finance",
+		Tool:         "payment_transfer",
+		ArgsSHA256:   "abcdef0123456789",
+		PolicyDigest: "1234567890abcdef",
+		ExpiresAt:    time.Now().UTC().Add(20 * time.Second),
+	}
+	ans, err := client.Approve(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Approve failed: %v", err)
+	}
+	if !ans.Approved || ans.Receipt == nil || ans.Receipt.KeyID != "approver-test" {
+		t.Fatalf("unexpected answer: %+v", ans)
+	}
+	// Replay must be rejected.
+	if _, err := client.Approve(context.Background(), req); err == nil {
+		t.Fatal("replay of signed receipt was accepted")
 	}
 }

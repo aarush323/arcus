@@ -33,8 +33,8 @@ ADMIN_PORT=${ZT_ADMIN_PORT:-9090}
 SOC_PORT=${ZT_SOC_PORT:-8090}
 export ZT_EDGE_PORT="$EDGE_PORT" ZT_ADMIN_PORT="$ADMIN_PORT" ZT_SOC_PORT="$SOC_PORT"
 COMPOSE="docker compose -f deploy/docker-compose.yml"
-MCP_URL=${ZT_DEMO_MCP_URL:-http://127.0.0.1:$EDGE_PORT/mcp}
-ADMIN_URL=${ZT_DEMO_ADMIN_URL:-http://127.0.0.1:$ADMIN_PORT}
+MCP_URL=${ZT_DEMO_MCP_URL:-https://127.0.0.1:$EDGE_PORT/mcp}
+ADMIN_URL=${ZT_DEMO_ADMIN_URL:-https://127.0.0.1:$ADMIN_PORT}
 PROTO=${ZT_DEMO_PROTOCOL_VERSION:-2026-07-28}
 START=0
 DOWN=0
@@ -99,9 +99,11 @@ if [ "$START" = 1 ]; then
 	sub "building and starting deploy/docker-compose.yml (the first build takes several minutes)"
 	$COMPOSE up -d --build
 fi
+$COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/public/ca.crt >"$WORK/ca.crt" 2>/dev/null
+ADMIN_TOKEN=$($COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/issuer/pki/admin.token 2>/dev/null | tr -d '\r\n')
 printf '%s   waiting for %s/readyz%s' "$D" "$ADMIN_URL" "$N"
 i=0
-until curl -fsS -o /dev/null "$ADMIN_URL/readyz" 2>/dev/null; do
+until curl -fsS --cacert "$WORK/ca.crt" -H "Authorization: Bearer $ADMIN_TOKEN" -o /dev/null "$ADMIN_URL/readyz" 2>/dev/null; do
 	i=$((i + 1))
 	if [ "$i" -gt 60 ]; then
 		echo
@@ -123,12 +125,12 @@ BROKER_IMAGE=$(docker inspect --format '{{.Config.Image}}' "$CID")
 SIM_IMAGE=$(docker inspect --format '{{.Config.Image}}' "$SIMID")
 PROJECT=$($COMPOSE config --format json 2>/dev/null | sed -n 's/.*"name"[ ]*:[ ]*"\([^"]*\)".*/\1/p' | head -n 1)
 [ -n "$PROJECT" ] || PROJECT=$(basename "$(pwd)")
-ZT_NETWORK="${PROJECT}_zt_internal"
+ZT_NETWORK="${PROJECT}_zt_upstream"
 POLICY_VOLUME="${PROJECT}_zt_policy"
 
 mint() {
 	$COMPOSE run --rm --no-deps -T --entrypoint acmesim-issuer issuer-init \
-		--mint --keys /shared/keys/issuer.json --agent "$1" --task-id "$2" 2>/dev/null
+		--mint --keys /shared/issuer/issuer.json --agent "$1" --task-id "$2" 2>/dev/null
 }
 TOKEN=$(mint finance pins-demo)
 if [ -z "$TOKEN" ]; then
@@ -139,7 +141,7 @@ fi
 # call <tool> <arguments-json>: one tools/call; leaves the response in BODY and the HTTP code in STATUS.
 call() {
 	ID=$((ID + 1))
-	STATUS=$(curl -sS -o "$BODY" -w '%{http_code}' -X POST "$MCP_URL" \
+	STATUS=$(curl -sS --cacert "$WORK/ca.crt" -o "$BODY" -w '%{http_code}' -X POST "$MCP_URL" \
 		-H 'Content-Type: application/json' \
 		-H 'Accept: application/json, text/event-stream' \
 		-H "Mcp-Protocol-Version: $PROTO" \
@@ -152,7 +154,7 @@ call() {
 # list_tools: one tools/list; leaves the response in BODY.
 list_tools() {
 	ID=$((ID + 1))
-	STATUS=$(curl -sS -o "$BODY" -w '%{http_code}' -X POST "$MCP_URL" \
+	STATUS=$(curl -sS --cacert "$WORK/ca.crt" -o "$BODY" -w '%{http_code}' -X POST "$MCP_URL" \
 		-H 'Content-Type: application/json' \
 		-H 'Accept: application/json, text/event-stream' \
 		-H "Mcp-Protocol-Version: $PROTO" \
@@ -300,16 +302,21 @@ say "6. The operator approves the new definition with a signed bundle"
 # bundle the broker is running. Approve the hash the upstream serves now, and sign the result with the same key.
 docker cp "$CID:/var/lib/zt/policy/acme.yaml" "$WORK/current.bundle.json" >/dev/null
 cp "$WORK/current.bundle.json" "$WORK/policy.orig.json" 2>/dev/null && POLICY_ORIG="saved"
-docker cp "$CID:/var/lib/zt/keys/policy.key" "$WORK/policy.key" >/dev/null
-docker cp "$CID:/var/lib/zt/keys/policy.pub" "$WORK/policy.pub" >/dev/null
-chmod 600 "$WORK/policy.key"
+# Offline policy signing key and broker mTLS client cert live outside broker/SOC; fetch via offline issuer-init.
+$COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/issuer/policy.key >"$WORK/policy.key" 2>/dev/null
+$COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/public/policy.pub >"$WORK/policy.pub" 2>/dev/null
+$COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/broker/broker.crt >"$WORK/broker.crt" 2>/dev/null
+$COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/broker/broker.key >"$WORK/broker.key" 2>/dev/null
+chmod 600 "$WORK/policy.key" "$WORK/broker.key"
 if [ ! -s "$WORK/current.bundle.json" ]; then
 	fail "could not copy the running policy bundle out of the broker"
 else
 	set +e
-	docker run --rm --network "$ZT_NETWORK" -v "$WORK:/out" --entrypoint /usr/local/bin/zt-policy "$BROKER_IMAGE" \
+	docker run --rm --network "$ZT_NETWORK" -v "$WORK:/out" \
+		-e ZT_UPSTREAM_CA_PATH=/out/ca.crt -e ZT_UPSTREAM_CERT_PATH=/out/broker.crt -e ZT_UPSTREAM_KEY_PATH=/out/broker.key \
+		--entrypoint /usr/local/bin/zt-policy "$BROKER_IMAGE" \
 		approve --policy /out/current.bundle.json --keyring /out/policy.pub --server acme \
-		--upstream http://acmesim:9000/mcp --out /out/next.bundle.json --key /out/policy.key --key-id demo-policy-k1 \
+		--upstream https://acmesim:9000/mcp --out /out/next.bundle.json --key /out/policy.key --key-id demo-policy-k1 \
 		>"$WORK/approve.out" 2>"$WORK/approve.err"
 	APPROVE_RC=$?
 	set -e
@@ -323,8 +330,10 @@ else
 			# grepping the payload, and confirm the entry names the hash the upstream serves.
 			if docker run --rm -v "$WORK:/out" --entrypoint /usr/local/bin/zt-policy "$BROKER_IMAGE" \
 				verify --keyring /out/policy.pub --in /out/next.bundle.json >"$WORK/verify.out" 2>&1 &&
-				docker run --rm --network "$ZT_NETWORK" --entrypoint /usr/local/bin/zt-policy "$BROKER_IMAGE" \
-					pin --upstream http://acmesim:9000/mcp --tool ledger_query 2>/dev/null | grep -q "$NEW_HASH"; then
+				docker run --rm --network "$ZT_NETWORK" -v "$WORK:/out" \
+					-e ZT_UPSTREAM_CA_PATH=/out/ca.crt -e ZT_UPSTREAM_CERT_PATH=/out/broker.crt -e ZT_UPSTREAM_KEY_PATH=/out/broker.key \
+					--entrypoint /usr/local/bin/zt-policy "$BROKER_IMAGE" \
+					pin --upstream https://acmesim:9000/mcp --tool ledger_query 2>/dev/null | grep -q "$NEW_HASH"; then
 				pass "the signed bundle verifies and names the hash the upstream serves"
 			else
 				fail "the signed bundle did not verify or did not name $NEW_HASH: $(head -n 2 "$WORK/verify.out")"

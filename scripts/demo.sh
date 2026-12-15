@@ -23,9 +23,9 @@ SOC_PORT=${ZT_SOC_PORT:-8090}
 export ZT_EDGE_PORT="$EDGE_PORT" ZT_ADMIN_PORT="$ADMIN_PORT" ZT_SOC_PORT="$SOC_PORT"
 
 COMPOSE="docker compose -f deploy/docker-compose.yml"
-MCP_URL="http://127.0.0.1:$EDGE_PORT/mcp"
-ADMIN_URL="http://127.0.0.1:$ADMIN_PORT"
-SOC_URL="http://127.0.0.1:$SOC_PORT/console"
+MCP_URL="https://127.0.0.1:$EDGE_PORT/mcp"
+ADMIN_URL="https://127.0.0.1:$ADMIN_PORT"
+SOC_URL="https://127.0.0.1:$SOC_PORT/console"
 DOWN=0
 [ "${1:-}" = "--down" ] && DOWN=1
 
@@ -63,9 +63,19 @@ done
 say "1. Building and starting the stack (first build downloads Go modules and the models; allow several minutes)"
 $COMPOSE up -d --build
 
+TLS_DIR=$(mktemp -d)
+BODY=$(mktemp)
+trap 'rm -rf "$TLS_DIR" "$BODY"' EXIT
+$COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/public/ca.crt >"$TLS_DIR/ca.crt" 2>/dev/null
+$COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/issuer/pki/client.crt >"$TLS_DIR/client.crt" 2>/dev/null
+$COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/issuer/pki/client.key >"$TLS_DIR/client.key" 2>/dev/null
+chmod 600 "$TLS_DIR/client.key"
+ADMIN_TOKEN=$($COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/issuer/pki/admin.token 2>/dev/null | tr -d '\r\n')
+SOC_TOKEN=$($COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/issuer/pki/soc.token 2>/dev/null | tr -d '\r\n')
+
 printf 'waiting for the broker to report ready on %s/readyz ' "$ADMIN_URL"
 i=0
-until curl -fsS -o /dev/null "$ADMIN_URL/readyz" 2>/dev/null; do
+until curl -fsS --cacert "$TLS_DIR/ca.crt" -H "Authorization: Bearer $ADMIN_TOKEN" -o /dev/null "$ADMIN_URL/readyz" 2>/dev/null; do
 	i=$((i + 1))
 	if [ "$i" -gt 120 ]; then
 		echo
@@ -81,8 +91,14 @@ echo " ready"
 # ---------------------------------------------------------------------------------------------------------------
 say "2. Minting agent tokens with the test issuer (policy/acme.yaml agents)"
 mint() { # <agent> <task-id> [variant]
-	$COMPOSE run --rm --no-deps -T --entrypoint acmesim-issuer issuer-init \
-		--mint --keys /shared/keys/issuer.json --agent "$1" --task-id "$2" --variant "${3:-none}" 2>/dev/null
+	if [ "${3:-none}" = "none" ]; then
+		$COMPOSE run --rm --no-deps -T --entrypoint acmesim-issuer issuer-init \
+			--mint --keys /shared/issuer/issuer.json --cert-thumbprint /shared/issuer/pki/client.crt \
+			--agent "$1" --task-id "$2" 2>/dev/null
+	else
+		$COMPOSE run --rm --no-deps -T --entrypoint acmesim-issuer issuer-init \
+			--mint --keys /shared/issuer/issuer.json --agent "$1" --task-id "$2" --variant "$3" 2>/dev/null
+	fi
 }
 FINANCE=$(mint finance demo-finance)
 SUPPORT=$(mint customer_support demo-support)
@@ -95,12 +111,11 @@ echo "finance, customer_support, spoofed (attacker key) and alg=none tokens mint
 
 # ---------------------------------------------------------------------------------------------------------------
 say "3. MCP tools/call requests through the broker ($MCP_URL)"
-BODY=$(mktemp)
-trap 'rm -f "$BODY"' EXIT
 n=0
 call() { # <label> <expect> <token> <tool> <arguments-json>
 	n=$((n + 1))
-	status=$(curl -sS -o "$BODY" -w '%{http_code}' -X POST "$MCP_URL" \
+	status=$(curl -sS --cacert "$TLS_DIR/ca.crt" --cert "$TLS_DIR/client.crt" --key "$TLS_DIR/client.key" \
+		-o "$BODY" -w '%{http_code}' -X POST "$MCP_URL" \
 		-H 'Content-Type: application/json' \
 		-H 'Accept: application/json, text/event-stream' \
 		-H 'Mcp-Protocol-Version: 2026-07-28' \
@@ -180,10 +195,12 @@ $COMPOSE run --rm --no-deps -T --entrypoint sh issuer-init -ec '
 	done' 2>/dev/null
 
 # ---------------------------------------------------------------------------------------------------------------
-say "5. Verifying the audit hash chain and signed checkpoints (zt-verify inside the broker container)"
+say "5. Verifying the audit hash chain, witness cosignatures and anchor (zt-verify inside the broker container)"
 $COMPOSE exec -T broker /usr/local/bin/zt-verify check \
 	--log /var/lib/zt/audit/audit.jsonl \
-	--pubkey /var/lib/zt/keys/audit.pub \
+	--pubkey /var/lib/zt/public/audit.pub \
+	--witness-pubkey /var/lib/zt/public/witness.pub \
+	--anchor /var/lib/zt/witness/anchor \
 	--checkpoints /var/lib/zt/audit/checkpoints
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -192,8 +209,8 @@ if [ "$DOWN" = 1 ]; then
 	$COMPOSE down -v
 else
 	say "6. Stack is still running"
-	echo "  SOC dashboard   $SOC_URL"
-	echo "  MCP endpoint    $MCP_URL"
-	echo "  broker admin    $ADMIN_URL/readyz  $ADMIN_URL/metrics"
+	echo "  SOC dashboard   $SOC_URL  (Bearer/Basic token: $SOC_TOKEN)"
+	echo "  MCP endpoint    $MCP_URL  (TLS 1.3 + mTLS cnf.x5t#S256)"
+	echo "  broker admin    $ADMIN_URL/readyz  $ADMIN_URL/metrics  (Bearer token: $ADMIN_TOKEN)"
 	echo "  stop + wipe     docker compose -f deploy/docker-compose.yml down -v"
 fi

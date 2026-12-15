@@ -196,3 +196,65 @@ func TestTelemetryRejectsBadValues(t *testing.T) {
 		}
 	}
 }
+
+func TestWave3ATLSAndAuthSettings(t *testing.T) {
+	m := minimal()
+	m["ZT_UPSTREAM_CA_PATH"] = "/pki/ca.crt"
+	m["ZT_UPSTREAM_CERT_PATH"] = "/pki/broker.crt"
+	m["ZT_UPSTREAM_KEY_PATH"] = "/pki/broker.key"
+	m["ZT_APPROVER_PUBKEY_PATH"] = "/pki/approver.pub"
+	m["ZT_APPROVER_CA_PATH"] = "/pki/ca.crt"
+	m["ZT_APPROVER_CERT_PATH"] = "/pki/broker.crt"
+	m["ZT_APPROVER_KEY_PATH"] = "/pki/broker.key"
+	m["ZT_TLS_CERT_PATH"] = "/pki/broker-srv.crt"
+	m["ZT_TLS_KEY_PATH"] = "/pki/broker-srv.key"
+	m["ZT_TLS_CLIENT_CA_PATH"] = "/pki/client-ca.crt"
+	m["ZT_TLS_REQUIRE_CLIENT_CERT"] = "true"
+	m["ZT_ADMIN_TLS_CERT_PATH"] = "/pki/admin.crt"
+	m["ZT_ADMIN_TLS_KEY_PATH"] = "/pki/admin.key"
+	m["ZT_ADMIN_TLS_CLIENT_CA_PATH"] = "/pki/admin-ca.crt"
+	m["ZT_ADMIN_TOKEN_PATH"] = "/pki/admin.token"
+	m["ZT_AUDIT_WITNESS_PUBKEY_PATH"] = "/pki/witness.pub"
+
+	c, err := Load(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Proxy.UpstreamCAPath != "/pki/ca.crt" ||
+		c.Proxy.UpstreamCertPath != "/pki/broker.crt" ||
+		c.Proxy.UpstreamKeyPath != "/pki/broker.key" ||
+		c.Proxy.ApproverPubkeyPath != "/pki/approver.pub" ||
+		c.Proxy.ApproverCAPath != "/pki/ca.crt" ||
+		c.Proxy.ApproverCertPath != "/pki/broker.crt" ||
+		c.Proxy.ApproverKeyPath != "/pki/broker.key" ||
+		c.Proxy.TLSClientCAPath != "/pki/client-ca.crt" ||
+		!c.Proxy.TLSRequireClientCert ||
+		c.Proxy.AdminTLSCertPath != "/pki/admin.crt" ||
+		c.Proxy.AdminTLSKeyPath != "/pki/admin.key" ||
+		c.Proxy.AdminTLSClientCAPath != "/pki/admin-ca.crt" ||
+		c.Proxy.AdminTokenPath != "/pki/admin.token" ||
+		c.Audit.WitnessPubkeyPath != "/pki/witness.pub" {
+		t.Fatalf("unexpected parsed config: %+v", c)
+	}
+
+	bad := map[string]map[string]string{
+		"upstream cert without key":        {"ZT_UPSTREAM_CERT_PATH": "/pki/a.crt"},
+		"upstream key without cert":        {"ZT_UPSTREAM_KEY_PATH": "/pki/a.key"},
+		"approver cert without key":        {"ZT_APPROVER_CERT_PATH": "/pki/a.crt"},
+		"approver key without cert":        {"ZT_APPROVER_KEY_PATH": "/pki/a.key"},
+		"admin cert without key":           {"ZT_ADMIN_TLS_CERT_PATH": "/pki/a.crt"},
+		"admin key without cert":           {"ZT_ADMIN_TLS_KEY_PATH": "/pki/a.key"},
+		"admin client ca without tls":      {"ZT_ADMIN_TLS_CLIENT_CA_PATH": "/pki/ca.crt"},
+		"downstream client ca without tls": {"ZT_TLS_CLIENT_CA_PATH": "/pki/ca.crt"},
+		"require client cert without ca":   {"ZT_TLS_CERT_PATH": "/pki/s.crt", "ZT_TLS_KEY_PATH": "/pki/s.key", "ZT_TLS_REQUIRE_CLIENT_CERT": "true"},
+	}
+	for name, over := range bad {
+		mm := minimal()
+		for k, v := range over {
+			mm[k] = v
+		}
+		if _, err := Load(env(mm)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

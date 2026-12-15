@@ -34,6 +34,45 @@ func (c *Config) KeyFiles() []KeyFile {
 	if c.Proxy.TLSCertPath != "" {
 		files = append(files, KeyFile{Setting: "ZT_TLS_CERT_PATH", Path: c.Proxy.TLSCertPath})
 	}
+	if c.Proxy.TLSClientCAPath != "" {
+		files = append(files, KeyFile{Setting: "ZT_TLS_CLIENT_CA_PATH", Path: c.Proxy.TLSClientCAPath})
+	}
+	if c.Proxy.UpstreamCAPath != "" {
+		files = append(files, KeyFile{Setting: "ZT_UPSTREAM_CA_PATH", Path: c.Proxy.UpstreamCAPath})
+	}
+	if c.Proxy.UpstreamCertPath != "" {
+		files = append(files, KeyFile{Setting: "ZT_UPSTREAM_CERT_PATH", Path: c.Proxy.UpstreamCertPath})
+	}
+	if c.Proxy.UpstreamKeyPath != "" {
+		files = append(files, KeyFile{Setting: "ZT_UPSTREAM_KEY_PATH", Path: c.Proxy.UpstreamKeyPath, Secret: true})
+	}
+	if c.Proxy.ApproverPubkeyPath != "" {
+		files = append(files, KeyFile{Setting: "ZT_APPROVER_PUBKEY_PATH", Path: c.Proxy.ApproverPubkeyPath})
+	}
+	if c.Proxy.ApproverCAPath != "" {
+		files = append(files, KeyFile{Setting: "ZT_APPROVER_CA_PATH", Path: c.Proxy.ApproverCAPath})
+	}
+	if c.Proxy.ApproverCertPath != "" {
+		files = append(files, KeyFile{Setting: "ZT_APPROVER_CERT_PATH", Path: c.Proxy.ApproverCertPath})
+	}
+	if c.Proxy.ApproverKeyPath != "" {
+		files = append(files, KeyFile{Setting: "ZT_APPROVER_KEY_PATH", Path: c.Proxy.ApproverKeyPath, Secret: true})
+	}
+	if c.Proxy.AdminTLSCertPath != "" {
+		files = append(files, KeyFile{Setting: "ZT_ADMIN_TLS_CERT_PATH", Path: c.Proxy.AdminTLSCertPath})
+	}
+	if c.Proxy.AdminTLSKeyPath != "" {
+		files = append(files, KeyFile{Setting: "ZT_ADMIN_TLS_KEY_PATH", Path: c.Proxy.AdminTLSKeyPath, Secret: true})
+	}
+	if c.Proxy.AdminTLSClientCAPath != "" {
+		files = append(files, KeyFile{Setting: "ZT_ADMIN_TLS_CLIENT_CA_PATH", Path: c.Proxy.AdminTLSClientCAPath})
+	}
+	if c.Proxy.AdminTokenPath != "" {
+		files = append(files, KeyFile{Setting: "ZT_ADMIN_TOKEN_PATH", Path: c.Proxy.AdminTokenPath, Secret: true})
+	}
+	if c.Audit.WitnessPubkeyPath != "" {
+		files = append(files, KeyFile{Setting: "ZT_AUDIT_WITNESS_PUBKEY_PATH", Path: c.Audit.WitnessPubkeyPath})
+	}
 	if c.Proxy.UpstreamTokenPath != "" {
 		files = append(files, KeyFile{Setting: "ZT_UPSTREAM_TOKEN_PATH", Path: c.Proxy.UpstreamTokenPath, Secret: true})
 	}

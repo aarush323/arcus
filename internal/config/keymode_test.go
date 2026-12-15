@@ -278,3 +278,56 @@ func TestTLSFilesMustBePaired(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyFilesIncludesWave3ASecretsAndPubkeys(t *testing.T) {
+	m := minimal()
+	m["ZT_UPSTREAM_CA_PATH"] = "/pki/ca.crt"
+	m["ZT_UPSTREAM_CERT_PATH"] = "/pki/up.crt"
+	m["ZT_UPSTREAM_KEY_PATH"] = "/pki/up.key"
+	m["ZT_APPROVER_PUBKEY_PATH"] = "/pki/approver.pub"
+	m["ZT_APPROVER_CA_PATH"] = "/pki/app-ca.crt"
+	m["ZT_APPROVER_CERT_PATH"] = "/pki/app.crt"
+	m["ZT_APPROVER_KEY_PATH"] = "/pki/app.key"
+	m["ZT_TLS_CERT_PATH"] = "/pki/srv.crt"
+	m["ZT_TLS_KEY_PATH"] = "/pki/srv.key"
+	m["ZT_TLS_CLIENT_CA_PATH"] = "/pki/client-ca.crt"
+	m["ZT_ADMIN_TLS_CERT_PATH"] = "/pki/admin.crt"
+	m["ZT_ADMIN_TLS_KEY_PATH"] = "/pki/admin.key"
+	m["ZT_ADMIN_TLS_CLIENT_CA_PATH"] = "/pki/admin-ca.crt"
+	m["ZT_ADMIN_TOKEN_PATH"] = "/pki/admin.token"
+	m["ZT_AUDIT_WITNESS_PUBKEY_PATH"] = "/pki/witness.pub"
+
+	c, err := Load(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bySetting := map[string]KeyFile{}
+	for _, f := range c.KeyFiles() {
+		bySetting[f.Setting] = f
+	}
+	wantSecret := map[string]bool{
+		"ZT_UPSTREAM_CA_PATH":          false,
+		"ZT_UPSTREAM_CERT_PATH":        false,
+		"ZT_UPSTREAM_KEY_PATH":         true,
+		"ZT_APPROVER_PUBKEY_PATH":      false,
+		"ZT_APPROVER_CA_PATH":          false,
+		"ZT_APPROVER_CERT_PATH":        false,
+		"ZT_APPROVER_KEY_PATH":         true,
+		"ZT_TLS_CLIENT_CA_PATH":        false,
+		"ZT_ADMIN_TLS_CERT_PATH":       false,
+		"ZT_ADMIN_TLS_KEY_PATH":        true,
+		"ZT_ADMIN_TLS_CLIENT_CA_PATH":  false,
+		"ZT_ADMIN_TOKEN_PATH":          true,
+		"ZT_AUDIT_WITNESS_PUBKEY_PATH": false,
+	}
+	for setting, want := range wantSecret {
+		got, ok := bySetting[setting]
+		if !ok {
+			t.Errorf("KeyFiles missing %s", setting)
+			continue
+		}
+		if got.Secret != want {
+			t.Errorf("%s Secret=%v, want %v", setting, got.Secret, want)
+		}
+	}
+}

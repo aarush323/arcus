@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -28,6 +29,7 @@ import (
 	"github.com/aarush323/zscalerthon/internal/session"
 	"github.com/aarush323/zscalerthon/internal/startup"
 	"github.com/aarush323/zscalerthon/internal/telemetry"
+	"github.com/aarush323/zscalerthon/internal/tlsutil"
 	"github.com/aarush323/zscalerthon/internal/transport"
 	"github.com/aarush323/zscalerthon/internal/upstream"
 )
@@ -64,7 +66,8 @@ func run() error {
 		Path: cfg.Audit.Path, KeyPath: cfg.Audit.KeyPath, CheckpointDir: cfg.Audit.CheckpointDir,
 		CheckpointRecords: cfg.Audit.CheckpointRecords, CheckpointInterval: cfg.Audit.CheckpointInterval,
 		FlushRecords: cfg.Audit.FlushRecords, FlushWait: cfg.Audit.FlushWait, RotateBytes: cfg.Audit.RotateBytes,
-		AnchorDir: cfg.Audit.AnchorDir, WitnessSock: cfg.Audit.WitnessSock, Format: cfg.Audit.Format,
+		AnchorDir: cfg.Audit.AnchorDir, WitnessSock: cfg.Audit.WitnessSock,
+		WitnessPubkeyPath: cfg.Audit.WitnessPubkeyPath, Format: cfg.Audit.Format,
 		IncludeRedactedArgs: cfg.Audit.IncludeRedactedArgs, BrokerID: brokerID, Logger: log,
 	})
 	if err != nil {
@@ -165,7 +168,18 @@ func run() error {
 	}
 	var approver gateway.Approver = approve.Deny{}
 	if cfg.Proxy.Approver == "sandbox" {
-		approver = approve.NewHTTP(cfg.Proxy.ApproverURL)
+		httpApprover, err := approve.NewHTTPWithConfig(approve.HTTPConfig{
+			URL:           cfg.Proxy.ApproverURL,
+			PubkeyPath:    cfg.Proxy.ApproverPubkeyPath,
+			CAPath:        cfg.Proxy.ApproverCAPath,
+			CertPath:      cfg.Proxy.ApproverCertPath,
+			KeyPath:       cfg.Proxy.ApproverKeyPath,
+			RequireSigned: cfg.Proxy.ApproverPubkeyPath != "",
+		})
+		if err != nil {
+			return fmt.Errorf("approver: %w", err)
+		}
+		approver = httpApprover
 	}
 	gw := gateway.New(gateway.Deps{
 		Auth: verifier, Policy: store, Detect: det, Decide: decide.New(tables), Sessions: sessions, Audit: auditor,
@@ -192,8 +206,28 @@ func run() error {
 	// Readiness has two parts: the conditions that hold for the whole process lifetime (policy loaded, audit writer
 	// healthy) and the one-time ML warm-up that follows (PROXY D17, internal/startup).
 	ready := startup.New(gw.Ready)
-	admin := transport.NewAdminServer(cfg.Proxy.AdminAddr, ready.Ready, metrics)
-	go func() { _ = admin.ListenAndServe() }()
+	var adminTLSCfg *tls.Config
+	if cfg.Proxy.AdminTLSCertPath != "" && cfg.Proxy.AdminTLSKeyPath != "" {
+		adminTLSCfg, err = tlsutil.ServerConfig(cfg.Proxy.AdminTLSCertPath, cfg.Proxy.AdminTLSKeyPath, cfg.Proxy.AdminTLSClientCAPath, false)
+		if err != nil {
+			return fmt.Errorf("admin tls: %w", err)
+		}
+	}
+	var adminToken string
+	if cfg.Proxy.AdminTokenPath != "" {
+		adminToken, err = tlsutil.ReadTokenFile(cfg.Proxy.AdminTokenPath)
+		if err != nil {
+			return fmt.Errorf("admin token: %w", err)
+		}
+	}
+	admin := transport.NewAdminServerWithAuth(cfg.Proxy.AdminAddr, ready.Ready, metrics, adminTLSCfg, adminToken)
+	go func() {
+		if admin.TLSConfig != nil {
+			_ = admin.ListenAndServeTLS("", "")
+			return
+		}
+		_ = admin.ListenAndServe()
+	}()
 	defer func() { _ = admin.Close() }()
 
 	// Warm the ML detectors before /readyz may answer 200 (DETECT §10, PROXY D17). A cold classifier misses its
@@ -215,10 +249,17 @@ func run() error {
 	// TLS is terminated here when a deployment supplies a certificate and key (PROXY D12). The key is one of the
 	// files config.CheckKeyModes gated above.
 	tlsEnabled := cfg.Proxy.TLSCertPath != "" && cfg.Proxy.TLSKeyPath != ""
+	if tlsEnabled {
+		tlsCfg, err := tlsutil.ServerConfig(cfg.Proxy.TLSCertPath, cfg.Proxy.TLSKeyPath, cfg.Proxy.TLSClientCAPath, cfg.Proxy.TLSRequireClientCert)
+		if err != nil {
+			return fmt.Errorf("downstream tls: %w", err)
+		}
+		httpSrv.TLSConfig = tlsCfg
+	}
 	errc := make(chan error, 1)
 	go func() {
 		if tlsEnabled {
-			errc <- httpSrv.ListenAndServeTLS(cfg.Proxy.TLSCertPath, cfg.Proxy.TLSKeyPath)
+			errc <- httpSrv.ListenAndServeTLS("", "")
 			return
 		}
 		errc <- httpSrv.ListenAndServe()
@@ -261,11 +302,20 @@ func warmUp(ctx context.Context, stack *analysis.Stack, log *slog.Logger) error 
 
 func newUpstream(cfg *config.Config, log *slog.Logger) (gateway.Upstream, func(), error) {
 	if cfg.Proxy.UpstreamURL != "" {
+		var tlsCfg *tls.Config
+		if cfg.Proxy.UpstreamCAPath != "" || cfg.Proxy.UpstreamCertPath != "" || cfg.Proxy.UpstreamKeyPath != "" {
+			var err error
+			tlsCfg, err = tlsutil.ClientConfig(cfg.Proxy.UpstreamCAPath, cfg.Proxy.UpstreamCertPath, cfg.Proxy.UpstreamKeyPath, "")
+			if err != nil {
+				return nil, nil, fmt.Errorf("upstream tls: %w", err)
+			}
+		}
 		// Per-agent HTTP upstream isolation (TM-21 S2, TM-24 P1): one client, connection pool, breaker and
 		// credential per principal. With no ZT_UPSTREAM_TOKEN_DIR the shared credential applies to every agent,
 		// exactly the previous behaviour; the remaining shared-credential risk is documented in THREAT_MODEL.md.
 		c, err := upstream.NewMultiClient(upstream.MultiConfig{URL: cfg.Proxy.UpstreamURL,
-			SharedTokenPath: cfg.Proxy.UpstreamTokenPath, TokenDir: cfg.Proxy.UpstreamTokenDir, Log: log})
+			SharedTokenPath: cfg.Proxy.UpstreamTokenPath, TokenDir: cfg.Proxy.UpstreamTokenDir,
+			TLSConfig: tlsCfg, Log: log})
 		if err != nil {
 			return nil, nil, err
 		}

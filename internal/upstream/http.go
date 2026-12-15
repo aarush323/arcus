@@ -3,6 +3,7 @@ package upstream
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -43,6 +44,7 @@ type HTTPConfig struct {
 	MaxDepth         int             // default 64
 	BreakerTimeout   time.Duration   //
 	Transport        *http.Transport // optional; defaults to shared transport with MaxIdleConnsPerHost=64
+	TLSConfig        *tls.Config     // optional; applied to default transport for HTTPS/mTLS upstreams (ARC-14)
 }
 
 // HTTPClient implements gateway.Upstream over Streamable HTTP.
@@ -82,9 +84,14 @@ func NewHTTPClient(cfg HTTPConfig) (*HTTPClient, error) {
 	}
 	tr := cfg.Transport
 	if tr == nil {
+		var tlsCfg *tls.Config
+		if cfg.TLSConfig != nil {
+			tlsCfg = cfg.TLSConfig.Clone()
+		}
 		tr = &http.Transport{
 			MaxIdleConnsPerHost: DefaultMaxIdleConnsPerHost,
 			IdleConnTimeout:     DefaultIdleConnTimeout,
+			TLSClientConfig:     tlsCfg,
 		}
 	}
 	client := &http.Client{

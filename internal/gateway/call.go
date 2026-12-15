@@ -225,12 +225,17 @@ func (g *Gateway) stepUp(ctx context.Context, c *call, sv core.SessionView, args
 	_, sp := g.stage(ctx, rc, "step_up")
 	defer sp.End()
 	t0 := g.d.Now()
+	nonce, err := newApprovalNonce()
+	if err != nil {
+		c.verdict = deniedVerdict(c.verdict, "failed to generate approval nonce")
+		return false
+	}
 	var rules []string
 	for _, r := range c.verdict.Rules {
 		rules = append(rules, r.ID)
 	}
-	ans, err := g.d.Approver.Approve(actx, ApprovalRequest{DecisionID: rc.decision, AgentID: rc.principal.AgentID, Tool: c.p.Name,
-		ArgsSHA256: sha(c.p.Arguments), ArgsShape: argsShape(c.p.Arguments), ResourceClass: c.facts.Class.String(),
+	ans, err := g.d.Approver.Approve(actx, ApprovalRequest{DecisionID: rc.decision, Nonce: nonce, AgentID: rc.principal.AgentID, Tool: c.p.Name,
+		ArgsSHA256: sha(c.p.Arguments), ArgsShape: argsShape(c.p.Arguments), PolicyDigest: rc.snap.BundleDigest, ResourceClass: c.facts.Class.String(),
 		RiskMilli: int(c.verdict.Risk * 1000), Reason: c.verdict.Agent.Reason, Rules: rules, ExpiresAt: g.d.Now().Add(budget)})
 	rc.stages.StepUp = since(g.d.Now(), t0)
 	c.stepUp = &core.StepUpRecord{ApproverKind: g.d.Approver.Kind(), ApproverID: ans.ApproverID, Approved: err == nil && ans.Approved, LatencyUS: rc.stages.StepUp}

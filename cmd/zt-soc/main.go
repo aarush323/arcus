@@ -39,6 +39,14 @@ func run() error {
 	witnessPubkey := fs.String("witness-pubkey", "", "witness public keyring for cosignature verification")
 	anchorDir := fs.String("anchor-dir", "", "witness-owned anchor directory for checkpoint anchoring")
 	metricsURL := fs.String("metrics-url", "", "broker read-only /metrics URL (optional)")
+	tlsCert := fs.String("tls-cert", "", "TLS server certificate PEM path")
+	tlsKey := fs.String("tls-key", "", "TLS server private key PEM path")
+	tlsClientCA := fs.String("tls-client-ca", "", "CA bundle for mTLS client certificate verification")
+	authTokenFile := fs.String("auth-token-file", "", "file containing the dashboard bearer/Basic auth token")
+	metricsCA := fs.String("metrics-ca", "", "CA bundle for verifying the broker /metrics TLS certificate")
+	metricsCert := fs.String("metrics-cert", "", "client certificate PEM for broker /metrics mTLS")
+	metricsKey := fs.String("metrics-key", "", "client private key PEM for broker /metrics mTLS")
+	metricsTokenFile := fs.String("metrics-token-file", "", "file containing the bearer token for broker /metrics")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		return err
 	}
@@ -56,6 +64,14 @@ func run() error {
 		WitnessPubkeyPath: *witnessPubkey,
 		AnchorDir:         *anchorDir,
 		MetricsURL:        *metricsURL,
+		TLSCertPath:       *tlsCert,
+		TLSKeyPath:        *tlsKey,
+		TLSClientCAPath:   *tlsClientCA,
+		AuthTokenPath:     *authTokenFile,
+		MetricsCAPath:     *metricsCA,
+		MetricsCertPath:   *metricsCert,
+		MetricsKeyPath:    *metricsKey,
+		MetricsTokenPath:  *metricsTokenFile,
 		Logger:            slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
 	})
 	if err != nil {
@@ -63,7 +79,11 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	fmt.Fprintf(os.Stderr, "zt-soc: SOC dashboard listening on http://%s\n", *listen)
+	scheme := "http"
+	if *tlsCert != "" {
+		scheme = "https"
+	}
+	fmt.Fprintf(os.Stderr, "zt-soc: SOC dashboard listening on %s://%s\n", scheme, *listen)
 	if err := srv.Run(ctx, *listen); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

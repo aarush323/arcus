@@ -2,6 +2,7 @@ package upstream
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log/slog"
 	"os"
@@ -45,10 +46,11 @@ type MultiConfig struct {
 	// read once, when the agent's client is built. Missing file → the shared credential; another read error is
 	// a Send failure for that agent (fail closed), never a silent shared credential.
 	TokenDir string
-	// MaxResponseBytes, MaxDepth and BreakerTimeout pass through to each HTTPClient.
+	// MaxResponseBytes, MaxDepth, BreakerTimeout and TLSConfig pass through to each HTTPClient.
 	MaxResponseBytes int
 	MaxDepth         int
 	BreakerTimeout   time.Duration
+	TLSConfig        *tls.Config
 	// MaxClients and IdleTTL bound the per-agent map; 0 means the defaults above.
 	MaxClients int
 	IdleTTL    time.Duration
@@ -184,6 +186,7 @@ func (m *MultiClient) build(agentID, token string) (*HTTPClient, error) {
 		MaxResponseBytes: m.cfg.MaxResponseBytes,
 		MaxDepth:         m.cfg.MaxDepth,
 		BreakerTimeout:   m.cfg.BreakerTimeout,
+		TLSConfig:        m.cfg.TLSConfig,
 	})
 }
 
