@@ -67,9 +67,16 @@ func sha256Hex(b []byte) string {
 // by walking `inputSchema` and `outputSchema` (properties, definitions, items, and the composition keywords). The
 // order is deterministic so a test can pin it (THREAT_MODEL TM-08).
 func DefinitionTexts(def []byte) []string {
+	texts, _ := DefinitionTextsChecked(def)
+	return texts
+}
+
+// DefinitionTextsChecked returns the extracted definition texts plus truncated=true whenever any extraction
+// bound (maxTexts, maxTextBytes, maxNodes, depth) was hit so callers can fail closed on partial inspection.
+func DefinitionTextsChecked(def []byte) ([]string, bool) {
 	var doc map[string]any
 	if json.Unmarshal(def, &doc) != nil {
-		return nil
+		return nil, false
 	}
 	c := &collector{}
 	c.str(doc["description"])
@@ -82,19 +89,24 @@ func DefinitionTexts(def []byte) []string {
 			c.schema(s, 0)
 		}
 	}
-	return c.out
+	return c.out, c.truncated
 }
 
 type collector struct {
-	out   []string
-	bytes int
-	nodes int
+	out       []string
+	bytes     int
+	nodes     int
+	truncated bool
 }
 
-// stop reports whether the caps have been reached; a definition past them is scanned only as far as it got.
+// stop reports whether the caps have been reached; a definition past them marks truncated=true.
 func (c *collector) stop(depth int) bool {
 	c.nodes++
-	return depth > 64 || len(c.out) >= maxTexts || c.bytes >= maxTextBytes || c.nodes > maxNodes
+	if depth > 64 || len(c.out) >= maxTexts || c.bytes >= maxTextBytes || c.nodes > maxNodes {
+		c.truncated = true
+		return true
+	}
+	return false
 }
 
 func (c *collector) str(v any) {
@@ -103,6 +115,7 @@ func (c *collector) str(v any) {
 		return
 	}
 	if len(c.out) >= maxTexts || c.bytes+len(s) > maxTextBytes {
+		c.truncated = true
 		return
 	}
 	c.bytes += len(s)

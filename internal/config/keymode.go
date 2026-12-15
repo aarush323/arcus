@@ -77,15 +77,63 @@ func (c *Config) KeyFiles() []KeyFile {
 		files = append(files, KeyFile{Setting: "ZT_UPSTREAM_TOKEN_PATH", Path: c.Proxy.UpstreamTokenPath, Secret: true})
 	}
 	if c.Proxy.UpstreamTokenDir != "" {
-		entries, err := os.ReadDir(c.Proxy.UpstreamTokenDir)
-		if err == nil {
+		if len(c.Proxy.Upstreams) > 0 {
+			// In Multi-MCP mode, explicitly check every configured server label's subdirectory so missing
+			// or symlinked server directories are never silently skipped.
+			for label := range c.Proxy.Upstreams {
+				subDir := filepath.Join(c.Proxy.UpstreamTokenDir, label)
+				info, lerr := os.Lstat(subDir)
+				if lerr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+					files = append(files, KeyFile{Setting: "ZT_UPSTREAM_TOKEN_DIR", Path: subDir, Secret: true})
+					continue
+				}
+				subEntries, serr := os.ReadDir(subDir)
+				if serr != nil {
+					files = append(files, KeyFile{Setting: "ZT_UPSTREAM_TOKEN_DIR", Path: subDir, Secret: true})
+					continue
+				}
+				for _, se := range subEntries {
+					if se.IsDir() || !strings.HasSuffix(se.Name(), ".token") {
+						continue
+					}
+					files = append(files, KeyFile{
+						Setting: "ZT_UPSTREAM_TOKEN_DIR",
+						Path:    filepath.Join(subDir, se.Name()),
+						Secret:  true,
+					})
+				}
+			}
+		} else if entries, err := os.ReadDir(c.Proxy.UpstreamTokenDir); err == nil {
 			for _, entry := range entries {
-				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".token") {
+				entryPath := filepath.Join(c.Proxy.UpstreamTokenDir, entry.Name())
+				if entry.Type()&os.ModeSymlink != 0 {
+					// Record symlinks so CheckKeyModes inspects/rejects them rather than skipping.
+					files = append(files, KeyFile{Setting: "ZT_UPSTREAM_TOKEN_DIR", Path: entryPath, Secret: true})
+					continue
+				}
+				if entry.IsDir() {
+					subEntries, serr := os.ReadDir(entryPath)
+					if serr != nil {
+						continue
+					}
+					for _, se := range subEntries {
+						if se.IsDir() || !strings.HasSuffix(se.Name(), ".token") {
+							continue
+						}
+						files = append(files, KeyFile{
+							Setting: "ZT_UPSTREAM_TOKEN_DIR",
+							Path:    filepath.Join(entryPath, se.Name()),
+							Secret:  true,
+						})
+					}
+					continue
+				}
+				if !strings.HasSuffix(entry.Name(), ".token") {
 					continue
 				}
 				files = append(files, KeyFile{
 					Setting: "ZT_UPSTREAM_TOKEN_DIR",
-					Path:    filepath.Join(c.Proxy.UpstreamTokenDir, entry.Name()),
+					Path:    entryPath,
 					Secret:  true,
 				})
 			}
@@ -106,6 +154,17 @@ func CheckKeyModes(files []KeyFile) error {
 	for _, f := range files {
 		if f.Path == "" {
 			continue
+		}
+		if f.Setting == "ZT_UPSTREAM_TOKEN_DIR" {
+			linfo, lerr := os.Lstat(f.Path)
+			if lerr != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", f.Setting, lerr))
+				continue
+			}
+			if linfo.Mode()&os.ModeSymlink != 0 {
+				errs = append(errs, fmt.Errorf("%s %s must not be a symlink", f.Setting, f.Path))
+				continue
+			}
 		}
 		info, err := os.Stat(f.Path)
 		if err != nil {

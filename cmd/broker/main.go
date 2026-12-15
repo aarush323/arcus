@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
+	"sync"
 	"syscall"
 	"time"
 
@@ -144,14 +146,17 @@ func run() error {
 			log.Error("jwks watch stopped", "err", err.Error())
 		}
 	}()
-	up, closeUp, err := newUpstream(cfg, log)
-	if err != nil {
-		return fmt.Errorf("upstream: %w", err)
-	}
-	defer closeUp()
-
-	stack, err := analysis.Build(analysis.Config{ModelsDir: cfg.Detect.ModelsDir, ORTLibDir: cfg.Detect.ORTLibDir,
-		ArtefactsDir: cfg.Detect.ArtefactsDir, TablesPath: cfg.Detect.DecideTablesPath, Detectors: cfg.Detect.Detectors}, log)
+	stack, err := analysis.Build(analysis.Config{
+		ModelsDir:         cfg.Detect.ModelsDir,
+		ORTLibDir:         cfg.Detect.ORTLibDir,
+		ArtefactsDir:      cfg.Detect.ArtefactsDir,
+		TablesPath:        cfg.Detect.DecideTablesPath,
+		Detectors:         cfg.Detect.Detectors,
+		ClassifierWorkers: cfg.Detect.ClassifierWorkers,
+		ClassifierIntraOp: cfg.Detect.ClassifierIntraOp,
+		ClassifierBudget:  cfg.Detect.ClassifierBudget,
+		RequireClassifier: cfg.Proxy.StrictMode,
+	}, log)
 	if err != nil {
 		return err
 	}
@@ -165,6 +170,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = quar.Close() }()
 	var approver gateway.Approver = approve.Deny{}
 	if cfg.Proxy.Approver == "sandbox" {
 		httpApprover, err := approve.NewHTTPWithConfig(approve.HTTPConfig{
@@ -180,31 +186,90 @@ func run() error {
 		}
 		approver = httpApprover
 	}
-	gw := gateway.New(gateway.Deps{
-		Auth: verifier, Policy: store, Detect: det, Decide: decide.New(tables), Sessions: sessions, Audit: auditor,
-		Upstream: up, Approver: approver, Quarantine: quar, Log: log, BrokerID: brokerID, CallTimeout: cfg.Proxy.CallTimeout,
-		MaxInflight: cfg.Proxy.MaxInflight, MaxInflightPerAgent: cfg.Proxy.MaxInflightAgent,
-		MaxSessions: cfg.Proxy.MaxSessions, MaxSessionsPerPrincipal: cfg.Proxy.MaxSessionsAgent,
-		SessionIdleTTL:      cfg.Proxy.SessionIdleTTL,
-		IncludeRedactedArgs: cfg.Audit.IncludeRedactedArgs,
-		Artefacts:           stack.Digests, Tracer: tracing.Tracer, Metrics: metrics, Purify: cfg.Detect.Purify,
-		UpstreamLabel: cfg.Policy.UpstreamLabel,
-	})
 
-	// PROXY D10, THREAT_MODEL TM-08: pin every definition before /readyz turns true, so no agent is served a tool
-	// description, schema text or icon that was not scanned and pinned first.
-	{
-		ctx, cancel := context.WithTimeout(ctx, cfg.Proxy.CallTimeout)
-		err := gw.PinStartup(ctx)
-		cancel()
+	var (
+		singleGW   *gateway.Gateway
+		routeGWs   map[string]*gateway.Gateway
+		readyCheck func() bool
+		closeUps   func()
+	)
+	if len(cfg.Proxy.Upstreams) > 0 {
+		ups, closer, err := newMultiUpstreams(cfg, log)
 		if err != nil {
-			log.Warn("startup pin fetch incomplete; the tools not pinned stay unusable", "err", err.Error())
+			return fmt.Errorf("upstreams: %w", err)
 		}
+		closeUps = closer
+		defer closeUps()
+
+		sharedLimits := gateway.NewLimiter(cfg.Proxy.MaxInflight, cfg.Proxy.MaxInflightAgent)
+		sharedFlagged := gateway.NewFlaggedSet()
+		sharedSessions := gateway.NewSessionQuota(cfg.Proxy.MaxSessions, cfg.Proxy.MaxSessionsAgent)
+		decEng := decide.New(tables)
+		routeGWs = make(map[string]*gateway.Gateway, len(ups))
+		for label, up := range ups {
+			routeGWs[label] = gateway.New(gateway.Deps{
+				Auth: verifier, Policy: store, Detect: det, Decide: decEng, Sessions: sessions, Audit: auditor,
+				Upstream: up, Approver: approver, Quarantine: quar, Log: log, BrokerID: brokerID, CallTimeout: cfg.Proxy.CallTimeout,
+				MaxInflight: cfg.Proxy.MaxInflight, MaxInflightPerAgent: cfg.Proxy.MaxInflightAgent,
+				MaxSessions: cfg.Proxy.MaxSessions, MaxSessionsPerPrincipal: cfg.Proxy.MaxSessionsAgent,
+				SessionIdleTTL:      cfg.Proxy.SessionIdleTTL,
+				IncludeRedactedArgs: cfg.Audit.IncludeRedactedArgs,
+				Artefacts:           stack.Digests, Tracer: tracing.Tracer, Metrics: metrics, Purify: cfg.Detect.Purify,
+				UpstreamLabel: label, MultiMCP: true, SharedLimits: sharedLimits, SharedFlagged: sharedFlagged,
+				SharedSessions: sharedSessions,
+			})
+		}
+		pinTimeout := min(cfg.Proxy.CallTimeout, 10*time.Second)
+		go func() {
+			pinStartupBounded(ctx, routeGWs, pinTimeout, 4, log)
+			retryUnreadyRoutes(ctx, routeGWs, pinTimeout, log)
+		}()
+		readyCheck = func() bool {
+			if store.Current() == nil || !auditor.Healthy() {
+				return false
+			}
+			for _, g := range routeGWs {
+				if g.Ready() {
+					return true
+				}
+			}
+			return false
+		}
+	} else {
+		up, closer, err := newUpstream(cfg, log)
+		if err != nil {
+			return fmt.Errorf("upstream: %w", err)
+		}
+		closeUps = closer
+		defer closeUps()
+
+		singleGW = gateway.New(gateway.Deps{
+			Auth: verifier, Policy: store, Detect: det, Decide: decide.New(tables), Sessions: sessions, Audit: auditor,
+			Upstream: up, Approver: approver, Quarantine: quar, Log: log, BrokerID: brokerID, CallTimeout: cfg.Proxy.CallTimeout,
+			MaxInflight: cfg.Proxy.MaxInflight, MaxInflightPerAgent: cfg.Proxy.MaxInflightAgent,
+			MaxSessions: cfg.Proxy.MaxSessions, MaxSessionsPerPrincipal: cfg.Proxy.MaxSessionsAgent,
+			SessionIdleTTL:      cfg.Proxy.SessionIdleTTL,
+			IncludeRedactedArgs: cfg.Audit.IncludeRedactedArgs,
+			Artefacts:           stack.Digests, Tracer: tracing.Tracer, Metrics: metrics, Purify: cfg.Detect.Purify,
+			UpstreamLabel: cfg.Policy.UpstreamLabel,
+		})
+
+		// PROXY D10, THREAT_MODEL TM-08: pin every definition before /readyz turns true, so no agent is served a tool
+		// description, schema text or icon that was not scanned and pinned first.
+		{
+			pctx, cancel := context.WithTimeout(ctx, cfg.Proxy.CallTimeout)
+			err := singleGW.PinStartup(pctx)
+			cancel()
+			if err != nil {
+				log.Warn("startup pin fetch incomplete; the tools not pinned stay unusable", "err", err.Error())
+			}
+		}
+		readyCheck = singleGW.Ready
 	}
 
 	// Readiness has two parts: the conditions that hold for the whole process lifetime (policy loaded, audit writer
 	// healthy) and the one-time ML warm-up that follows (PROXY D17, internal/startup).
-	ready := startup.New(gw.Ready)
+	ready := startup.New(readyCheck)
 	var adminTLSCfg *tls.Config
 	if cfg.Proxy.AdminTLSCertPath != "" && cfg.Proxy.AdminTLSKeyPath != "" {
 		adminTLSCfg, err = tlsutil.ServerConfig(cfg.Proxy.AdminTLSCertPath, cfg.Proxy.AdminTLSKeyPath, cfg.Proxy.AdminTLSClientCAPath, false)
@@ -237,14 +302,25 @@ func run() error {
 	}
 
 	if cfg.Proxy.Downstream == "stdio" {
-		srv := transport.NewStdioServer(transport.StdioConfig{StaticToken: cfg.Proxy.AgentTokenFromEnv, Logger: log}, os.Stdin, os.Stdout, gw)
+		srv := transport.NewStdioServer(transport.StdioConfig{StaticToken: cfg.Proxy.AgentTokenFromEnv, Logger: log}, os.Stdin, os.Stdout, singleGW)
 		return srv.Serve(ctx)
 	}
-	httpSrv := transport.NewHTTPServer(transport.HTTPConfig{
+	httpCfg := transport.HTTPConfig{
 		ListenAddr: cfg.Proxy.ListenAddr, AllowedOrigins: cfg.Proxy.AllowedOrigins, AllowedHosts: cfg.Proxy.AllowedHosts,
 		TokenExtractor: func(r *http.Request) (string, error) { return identity.ExtractBearer(r.Header.Get("Authorization")) },
 		Logger:         log,
-	}, gw).Server()
+	}
+	var httpSrv *http.Server
+	if len(routeGWs) > 0 {
+		routes := make(map[string]transport.Route, len(routeGWs))
+		for label, g := range routeGWs {
+			gw := g
+			routes[label] = transport.Route{Handler: gw, Ready: gw.Ready}
+		}
+		httpSrv = transport.NewMultiHTTPServer(httpCfg, routes).Server()
+	} else {
+		httpSrv = transport.NewHTTPServer(httpCfg, singleGW).Server()
+	}
 	// TLS is terminated here when a deployment supplies a certificate and key (PROXY D12). The key is one of the
 	// files config.CheckKeyModes gated above.
 	tlsEnabled := cfg.Proxy.TLSCertPath != "" && cfg.Proxy.TLSKeyPath != ""
@@ -297,6 +373,107 @@ func warmUp(ctx context.Context, stack *analysis.Stack, log *slog.Logger) error 
 		log.Info("detector warm-up finished", "warmup", took, "classifier", stack.Classifier != nil, "embedder", stack.Embedder != nil)
 	}
 	return nil
+}
+
+func newMultiUpstreams(cfg *config.Config, log *slog.Logger) (map[string]gateway.Upstream, func(), error) {
+	var tlsCfg *tls.Config
+	if cfg.Proxy.UpstreamCAPath != "" || cfg.Proxy.UpstreamCertPath != "" || cfg.Proxy.UpstreamKeyPath != "" {
+		var err error
+		tlsCfg, err = tlsutil.ClientConfig(cfg.Proxy.UpstreamCAPath, cfg.Proxy.UpstreamCertPath, cfg.Proxy.UpstreamKeyPath, "")
+		if err != nil {
+			return nil, nil, fmt.Errorf("upstream tls: %w", err)
+		}
+	}
+	out := make(map[string]gateway.Upstream, len(cfg.Proxy.Upstreams))
+	clients := make([]*upstream.MultiClient, 0, len(cfg.Proxy.Upstreams))
+	labels := make([]string, 0, len(cfg.Proxy.Upstreams))
+	for label := range cfg.Proxy.Upstreams {
+		labels = append(labels, label)
+	}
+	slices.Sort(labels)
+	for _, label := range labels {
+		c, err := upstream.NewMultiClient(upstream.MultiConfig{
+			URL:                cfg.Proxy.Upstreams[label],
+			TokenDir:           cfg.Proxy.UpstreamTokenDir,
+			ServerLabel:        label,
+			ServerScopedTokens: true,
+			TLSConfig:          tlsCfg,
+			Log:                log,
+		})
+		if err != nil {
+			for _, built := range clients {
+				built.CloseIdleConnections()
+			}
+			return nil, nil, fmt.Errorf("upstream %q: %w", label, err)
+		}
+		out[label] = c
+		clients = append(clients, c)
+	}
+	return out, func() {
+		for _, c := range clients {
+			c.CloseIdleConnections()
+		}
+	}, nil
+}
+
+// pinStartupBounded runs startup tool discovery across all multi-MCP routes with bounded parallelism
+// so unreachable servers cannot block startup linearly across 100 routes.
+func pinStartupBounded(ctx context.Context, routes map[string]*gateway.Gateway, perRouteTimeout time.Duration, maxConc int, log *slog.Logger) {
+	if perRouteTimeout <= 0 {
+		perRouteTimeout = 10 * time.Second
+	}
+	if maxConc <= 0 {
+		maxConc = 4
+	}
+	labels := make([]string, 0, len(routes))
+	for label := range routes {
+		labels = append(labels, label)
+	}
+	slices.Sort(labels)
+	sem := make(chan struct{}, maxConc)
+	var wg sync.WaitGroup
+	for _, label := range labels {
+		gw := routes[label]
+		wg.Add(1)
+		go func(label string, gw *gateway.Gateway) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			pctx, cancel := context.WithTimeout(ctx, perRouteTimeout)
+			err := gw.PinStartup(pctx)
+			cancel()
+			if err != nil {
+				log.Warn("multi-mcp startup pin fetch incomplete; route stays 503 until discovery succeeds", "server", label, "err", err.Error())
+			}
+		}(label, gw)
+	}
+	wg.Wait()
+}
+
+func retryUnreadyRoutes(ctx context.Context, routes map[string]*gateway.Gateway, perRouteTimeout time.Duration, log *slog.Logger) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pending := make(map[string]*gateway.Gateway)
+			for label, gw := range routes {
+				if !gw.Ready() {
+					pending[label] = gw
+				}
+			}
+			if len(pending) == 0 {
+				continue
+			}
+			pinStartupBounded(ctx, pending, perRouteTimeout, 4, log)
+		}
+	}
 }
 
 func newUpstream(cfg *config.Config, log *slog.Logger) (gateway.Upstream, func(), error) {

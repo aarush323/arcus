@@ -148,7 +148,11 @@ func TestOperationIDForwardedOnlyForNonReadCalls(t *testing.T) {
 	initOut := f.request("sup", "c1", "initialize", `{"protocolVersion":"2025-11-25","capabilities":{}}`)
 	sidSup := initOut.headers["Mcp-Session-Id"]
 	up.respBody = jsontext.Value(`{"tools":[` + ledgerDef + `,` + ticketUpdateDef + `]}`)
+	origDet := f.gw.d.Detect
+	cleanDet, _ := detect.New(detect.Options{Detectors: []string{"none"}})
+	f.gw.d.Detect = cleanDet
 	f.request("sup", sidSup, "tools/list", `{}`)
+	f.gw.d.Detect = origDet
 
 	// Initialize for finance.
 	up.session = "up-sess-2"
@@ -206,7 +210,11 @@ func TestPostDispatchWriteTimeoutReturnsOutcomeUnknown(t *testing.T) {
 	up.respBody = jsontext.Value(`{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"acme","version":"1"}}`)
 	sidSup := f.request("sup", "c1", "initialize", `{"protocolVersion":"2025-11-25","capabilities":{}}`).headers["Mcp-Session-Id"]
 	up.respBody = jsontext.Value(`{"tools":[` + ledgerDef + `,` + ticketUpdateDef + `]}`)
+	origDet := f.gw.d.Detect
+	cleanDet, _ := detect.New(detect.Options{Detectors: []string{"none"}})
+	f.gw.d.Detect = cleanDet
 	f.request("sup", sidSup, "tools/list", `{}`)
+	f.gw.d.Detect = origDet
 
 	// Simulate an HTTP upstream timeout wrapping both ErrUpstreamUnavailable and context.DeadlineExceeded.
 	up.err = fmt.Errorf("%w: %w", ErrUpstreamUnavailable, context.DeadlineExceeded)
@@ -280,7 +288,11 @@ func TestPostExecutionWriteWithholdReturnsExecutedWithheld(t *testing.T) {
 	up.respBody = jsontext.Value(`{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"acme","version":"1"}}`)
 	sidSup := f.request("sup", "c1", "initialize", `{"protocolVersion":"2025-11-25","capabilities":{}}`).headers["Mcp-Session-Id"]
 	up.respBody = jsontext.Value(`{"tools":[` + ledgerDef + `,` + ticketUpdateDef + `]}`)
+	origDet := f.gw.d.Detect
+	cleanDet, _ := detect.New(detect.Options{Detectors: []string{"none"}})
+	f.gw.d.Detect = cleanDet
 	f.request("sup", sidSup, "tools/list", `{}`)
+	f.gw.d.Detect = origDet
 
 	// Long upstream result triggers ML timeout withhold on write effect.
 	up.respBody = jsontext.Value(longResult())

@@ -32,6 +32,7 @@ const (
 // AuditTool describes the tool of a call without its raw arguments (AUDIT D1 ToolRef).
 type AuditTool struct {
 	Name         string
+	Server       string // upstream server label (populated in multi-MCP mode)
 	DefHash      string
 	Effect       Effect
 	Class        Class
@@ -75,6 +76,7 @@ type AuditInput struct {
 	At              time.Time
 	TraceID, SpanID string
 	Principal       Principal
+	Server          string // upstream server label (populated in multi-MCP mode)
 	MCPMethod       string
 	Tool            *AuditTool
 	PolicyVersion   int64

@@ -15,6 +15,16 @@ const (
 	maxTrackedAgents           = 4096 // per-agent counters kept at once; an entry holding a slot is never evicted
 )
 
+// Limiter caps concurrent requests in flight globally and per verified agent.
+// In multi-MCP mode a single Limiter is shared across every route gateway so N upstreams
+// never multiply broker concurrency limits by N.
+type Limiter = limiter
+
+// NewLimiter constructs a broker-wide concurrency limiter.
+func NewLimiter(global, perAgent int) *Limiter {
+	return newLimiter(global, perAgent)
+}
+
 type limiter struct {
 	global   chan struct{}
 	perAgent int

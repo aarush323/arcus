@@ -1,0 +1,56 @@
+# High-concurrency (50-agent) production override for deploy/docker-compose.yml.
+# Usage:
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml up --build
+# Multi-MCP override (routes /mcp/core and /mcp/hr):
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml -f deploy/docker-compose.multimcp.yml up -d
+#
+# Preserves all Zero-Trust invariants from docker-compose.yml (ZT_STRICT_MODE=true, end-to-end TLS 1.3 + mTLS
+# cnf.x5t#S256, split per-service key volumes, segmented networks, 100-record witness checkpoints) while:
+#   1. Replacing process-forking socat with Nginx L4 TCP stream passthrough (epoll, zero TLS termination).
+#   2. Sizing the broker for an 8-vCPU VM with 4 ONNX workers x 2 intra-op threads and 64-record group commit.
+#   3. Raising nofile limits to 65,536 for broker, edge, and simulator.
+
+services:
+  broker:
+    cpus: 8.0
+    mem_limit: 8g
+    deploy:
+      resources:
+        limits:
+          cpus: "8.0"
+          memory: 8G
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    environment:
+      ZT_CLASSIFIER_WORKERS: "4"
+      ZT_CLASSIFIER_INTRA_OP: "2"
+      ZT_CLASSIFIER_BUDGET: "1500ms"
+      ZT_AUDIT_FLUSH_RECORDS: "64"
+      ZT_AUDIT_CHECKPOINT_RECORDS: "100"
+      ZT_AUDIT_CHECKPOINT_INTERVAL: "5s"
+
+  acmesim:
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+
+  edge:
+    image: nginx:1.27.5-alpine
+    entrypoint: ["nginx"]
+    command: ["-g", "daemon off;", "-c", "/etc/nginx/nginx.conf"]
+    user: "101:101"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+      - /var/cache/nginx:rw,noexec,nosuid,size=16m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - ./nginx-stream.conf:/etc/nginx/nginx.conf:ro

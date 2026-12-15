@@ -27,12 +27,17 @@ type PinnedTool struct {
 	candidateDef jsontext.Value
 	// Poisoned is set when the description, title or schema text scanned as instructions (tool poisoning).
 	Poisoned bool
+	// ScanIncomplete is set when tool definition inspection failed (ML timeout/error) or truncated; the tool
+	// is withheld until a complete scan succeeds and never clears a previous Poisoned verdict.
+	ScanIncomplete bool
 	// Changed is set while a candidate definition differs from the pinned one and no signed approval covers it. A
 	// signed `pins:` entry for the new hash clears it on the next request (TM-25 re-approval).
 	Changed bool
-	// Collision is set when two upstreams publish the same broker-facing name and no signed alias resolves them
-	// (TM-25 cross-server shadowing).
+	// Collision is set when two upstreams publish the same broker-facing name and no signed alias resolves them,
+	// or when a single page publishes duplicate entries under the same broker-facing alias (TM-25).
 	Collision bool
+	// pageDup records page-level duplicate-alias ambiguity persisted in the registry until an unambiguous page observes it.
+	pageDup bool
 	// Icons holds the icon-rule violations of the definition (PROXY D10); a non-empty list excludes the tool.
 	Icons []string
 }
@@ -69,6 +74,12 @@ func (t *PinnedTool) signal(snap *policy.Snapshot) (core.SignalID, string) {
 	}
 	if t.Poisoned {
 		return "integrity.tool_poisoned", "definition reads as instructions to the agent"
+	}
+	if t.ScanIncomplete {
+		return "availability.tool_scan_incomplete", "definition could not be completely inspected"
+	}
+	if len(t.Def) == 0 {
+		return "integrity.pin_missing", "pinned definition is missing"
 	}
 	// The signed bundle decides first: a `pins:` entry that names the newest observed hash is the approval that
 	// clears a changed definition (TM-25), and one that names any other hash fails closed. A changed definition is
@@ -108,6 +119,52 @@ func (t *PinnedTool) signal(snap *policy.Snapshot) (core.SignalID, string) {
 	return "", ""
 }
 
+// signalFor computes the Hard integrity/availability signal for t under snap. When serverBound is true
+// (multi-MCP mode), only an explicit signed pin bound to t.Server approves the tool — no TOFU and no
+// empty-server wildcards — preventing cross-MCP tool impersonation.
+func (t *PinnedTool) signalFor(snap *policy.Snapshot, serverBound bool) (core.SignalID, string) {
+	if !serverBound {
+		return t.signal(snap)
+	}
+	if t == nil {
+		return "integrity.pin_missing", "tool is not pinned"
+	}
+	if t.Collision {
+		return "integrity.pin_ambiguous", "two upstreams publish the same tool name and no signed alias resolves them"
+	}
+	if len(t.Icons) > 0 {
+		return "integrity.icons_invalid", "icon source is not https: or a base64 data: image"
+	}
+	if t.Poisoned {
+		return "integrity.tool_poisoned", "definition reads as instructions to the agent"
+	}
+	if t.ScanIncomplete {
+		return "availability.tool_scan_incomplete", "definition could not be completely inspected"
+	}
+	if len(t.Def) == 0 {
+		return "integrity.pin_missing", "pinned definition is missing"
+	}
+	if snap == nil {
+		return "integrity.pin_missing", "policy snapshot is unavailable"
+	}
+	switch d, _ := snap.Pins.DecideServerBound(t.Name, t.Server, t.Alias, t.candidateHash); d {
+	case policy.PinApproved:
+		return "", ""
+	case policy.PinAmbiguous:
+		return "integrity.pin_ambiguous", "more than one signed pin could approve this tool on this server"
+	case policy.PinDenied:
+		if t.Changed {
+			return "integrity.tool_changed", "definition changed after it was pinned and the signed pin does not name the new hash"
+		}
+		return "integrity.pin_mismatch", "the signed pin for this server names a different definition"
+	default:
+		if t.Changed {
+			return "integrity.tool_changed", "definition changed after it was pinned"
+		}
+		return "integrity.pin_missing", "multi-MCP mode requires an explicit signed pin bound to this server"
+	}
+}
+
 // Usable reports whether a pinned tool may be listed and called under the snapshot.
 func (t *PinnedTool) Usable(snap *policy.Snapshot) bool {
 	id, _ := t.signal(snap)
@@ -117,13 +174,23 @@ func (t *PinnedTool) Usable(snap *policy.Snapshot) bool {
 // HashOf reports the hash of the definition the broker holds (the approved one).
 func (t *PinnedTool) HashOf() string { return t.Hash }
 
+const (
+	maxPinEntries  = 4096
+	maxPinDefBytes = 4 << 20
+)
+
 // PinSet holds pinned tool definitions. The first definition seen is trusted when the bundle pins nothing at all
 // (PROXY D10); a signed `pins:` entry, `tools.<name>.pin_sha256` or `require_signed_pins` binds the tool to the
 // approved hash from the first sight.
 type PinSet struct {
-	mu      sync.RWMutex
-	server  string // this broker's upstream label
-	entries map[string][]*PinnedTool
+	mu       sync.RWMutex
+	server   string // this broker's upstream label
+	entries  map[string][]*PinnedTool
+	count    int
+	defBytes int
+	// lastReinspectSnap caches the immutable snapshot pointer last processed by Reinspect so repeated calls
+	// under the same policy snapshot avoid scanning and sorting the registry on every tool invocation.
+	lastReinspectSnap *policy.Snapshot
 	// instrHash is the pinned server `instructions` hash (TM-09) and instrDrift records that a later lifecycle result
 	// changed it without a signed re-approval.
 	instrHash  string
@@ -195,6 +262,20 @@ const (
 // Observe records a definition seen in a tools/list result from a server, published under alias (empty: the upstream
 // name) and approved by pins (the captured snapshot).
 func (p *PinSet) Observe(server, name, alias string, def jsontext.Value, poisoned bool, icons []string, snap *policy.Snapshot) (*PinnedTool, pinEvent) {
+	return p.ObserveWithScanStatus(server, name, alias, def, poisoned, false, icons, snap)
+}
+
+// ObserveWithScanStatus records a definition observation along with whether the definition scan was incomplete
+// (ML failure/timeout or extraction truncation). An incomplete scan withholds the tool, never promotes a changed
+// candidate, and never clears a previously detected Poisoned verdict.
+func (p *PinSet) ObserveWithScanStatus(server, name, alias string, def jsontext.Value, poisoned, scanIncomplete bool, icons []string, snap *policy.Snapshot) (*PinnedTool, pinEvent) {
+	return p.ObserveDetailed(server, name, alias, def, poisoned, scanIncomplete, false, icons, snap)
+}
+
+// ObserveDetailed records a definition observation including page-level duplicate-alias ambiguity so collisions
+// are persisted under the registry lock and enforced on direct tools/call invocations (P0-5), while keeping
+// retained registry entries and definition bytes bounded (P1-5).
+func (p *PinSet) ObserveDetailed(server, name, alias string, def jsontext.Value, poisoned, scanIncomplete, pageDuplicate bool, icons []string, snap *policy.Snapshot) (*PinnedTool, pinEvent) {
 	h := pin.MustHash(def)
 	if alias == "" {
 		if snap != nil {
@@ -206,6 +287,7 @@ func (p *PinSet) Observe(server, name, alias string, def jsontext.Value, poisone
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.lastReinspectSnap = nil
 	list := p.entries[alias]
 	var cur *PinnedTool
 	for _, t := range list {
@@ -218,11 +300,27 @@ func (p *PinSet) Observe(server, name, alias string, def jsontext.Value, poisone
 	if snap != nil {
 		approved = snap.Pins.Approved(name, server, alias, h)
 	}
+	// Do not retain raw definition bytes for poisoned entries, and bound total distinct entries
+	// and definition bytes to prevent unbounded memory growth from hostile upstreams.
+	retainedDef := def
+	if poisoned && len(retainedDef) > 0 {
+		retainedDef = nil
+	}
 	if cur == nil {
-		cur = &PinnedTool{Name: name, Server: server, Alias: alias, Def: def, Hash: h, candidateHash: h, Poisoned: poisoned, Icons: icons}
+		if p.count >= maxPinEntries || (len(retainedDef) > 0 && p.defBytes+len(retainedDef) > maxPinDefBytes) {
+			// Over registry cap: fail closed without mutating p.entries so a usable pin is never
+			// stored without its retained definition (which would bypass inputSchema validation).
+			tmp := &PinnedTool{Name: name, Server: server, Alias: alias, Hash: h, candidateHash: h,
+				Poisoned: poisoned, ScanIncomplete: true, Collision: pageDuplicate, pageDup: pageDuplicate, Icons: icons}
+			return tmp.snapshot(), pinStable
+		}
+		cur = &PinnedTool{Name: name, Server: server, Alias: alias, Def: retainedDef, Hash: h, candidateHash: h,
+			Poisoned: poisoned, ScanIncomplete: scanIncomplete, pageDup: pageDuplicate, Icons: icons}
 		p.entries[alias] = append(list, cur)
+		p.count++
+		p.defBytes += len(retainedDef)
 		p.markCollisionsLocked(alias, snap)
-		if len(list) > 0 && cur.Collision {
+		if cur.Collision {
 			return cur.snapshot(), pinCollided
 		}
 		return cur.snapshot(), pinStable
@@ -230,26 +328,60 @@ func (p *PinSet) Observe(server, name, alias string, def jsontext.Value, poisone
 	event := pinStable
 	switch {
 	case cur.Hash != h:
-		// The definition moved. It is adopted only when a signed pin names the new hash; otherwise it is held as a
-		// candidate and the trusted definition stays what the schema and the audit record name (TM-25).
-		cur.candidateHash, cur.candidateDef = h, def
-		if approved {
+		// The definition moved. It is adopted only when a signed pin names the new hash, the scan completed,
+		// no page duplicate exists, the definition body is retained, and the byte cap is not exceeded;
+		// otherwise it is held as a candidate and the trusted definition stays what the schema and audit record name (TM-25).
+		p.defBytes -= len(cur.candidateDef)
+		cur.candidateDef = nil
+		repinAllowed := approved && !scanIncomplete && !pageDuplicate
+		canRetain := (len(def) == 0 || len(retainedDef) > 0) &&
+			p.defBytes-len(cur.Def)+len(retainedDef) <= maxPinDefBytes
+		if repinAllowed && canRetain {
+			p.defBytes -= len(cur.Def)
 			cur.Changed = false
-			cur.Def, cur.Hash = def, h
-			cur.candidateDef = nil
+			cur.Def, cur.Hash = retainedDef, h
+			cur.candidateHash = h
+			p.defBytes += len(cur.Def)
 			event = pinRepinned
 		} else {
+			candDef := retainedDef
+			if len(candDef) > 0 && p.defBytes+len(candDef) > maxPinDefBytes {
+				candDef = nil
+			}
+			cur.candidateHash, cur.candidateDef = h, candDef
+			p.defBytes += len(cur.candidateDef)
 			cur.Changed = true
 			event = pinRugPull
+			if repinAllowed && !poisoned {
+				// Approved repin could not be adopted within capacity: fail closed rather than allowing
+				// the approved candidateHash to be served against a stale or missing definition.
+				scanIncomplete = true
+			}
 		}
 	default:
 		// The upstream serves the trusted definition again: the candidate is dropped. The Changed flag is sticky, so a
 		// rug pull that reverts does not silently re-enable the tool (a signed pin is the re-approval).
+		p.defBytes -= len(cur.candidateDef)
 		cur.candidateHash, cur.candidateDef = h, nil
+		if len(cur.Def) == 0 && len(retainedDef) > 0 {
+			if p.defBytes+len(retainedDef) <= maxPinDefBytes {
+				cur.Def = retainedDef
+				p.defBytes += len(cur.Def)
+			} else {
+				scanIncomplete = true
+			}
+		}
 	}
-	if cur.Poisoned != poisoned {
+	if scanIncomplete {
+		cur.ScanIncomplete = true
+		if poisoned {
+			cur.Poisoned = true
+		}
+	} else {
+		cur.ScanIncomplete = false
 		cur.Poisoned = poisoned
 	}
+	cur.pageDup = pageDuplicate
 	cur.Icons = icons
 	p.markCollisionsLocked(alias, snap)
 	if cur.Collision && event != pinRepinned {
@@ -271,7 +403,7 @@ func (p *PinSet) markCollisionsLocked(alias string, snap *policy.Snapshot) {
 	}
 	if len(servers) < 2 {
 		for _, t := range list {
-			t.Collision = false
+			t.Collision = t.pageDup
 		}
 		return
 	}
@@ -292,8 +424,18 @@ func (p *PinSet) markCollisionsLocked(alias string, snap *policy.Snapshot) {
 // Changed flag a signed re-approval just cleared, ordered by alias then server so the audit records are deterministic
 // (TM-25).
 func (p *PinSet) Reinspect(snap *policy.Snapshot) []*PinnedTool {
+	p.mu.RLock()
+	if snap != nil && p.lastReinspectSnap == snap {
+		p.mu.RUnlock()
+		return nil
+	}
+	p.mu.RUnlock()
+
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if snap != nil && p.lastReinspectSnap == snap {
+		return nil
+	}
 	aliases := make([]string, 0, len(p.entries))
 	for alias := range p.entries {
 		aliases = append(aliases, alias)
@@ -305,19 +447,28 @@ func (p *PinSet) Reinspect(snap *policy.Snapshot) []*PinnedTool {
 		list := slices.Clone(p.entries[alias])
 		slices.SortFunc(list, func(a, b *PinnedTool) int { return strings.Compare(a.Server, b.Server) })
 		for _, t := range list {
-			if !t.Changed || t.Collision || t.Poisoned {
+			if !t.Changed || t.Collision || t.Poisoned || t.ScanIncomplete {
 				continue
 			}
 			if snap == nil || !snap.Pins.Approved(t.Name, t.Server, t.Alias, t.candidateHash) {
 				continue
 			}
-			t.Changed = false
 			if t.candidateHash != t.Hash {
+				if len(t.candidateDef) == 0 {
+					// Candidate definition was not retained (capacity cap); fail closed instead of
+					// approving a stale or empty definition.
+					t.ScanIncomplete = true
+					continue
+				}
+				p.defBytes -= len(t.Def) + len(t.candidateDef)
 				t.adopt(t.candidateHash) // the signed bundle approves the candidate: adopt it
+				p.defBytes += len(t.Def)
 			}
+			t.Changed = false
 			out = append(out, t.snapshot())
 		}
 	}
+	p.lastReinspectSnap = snap
 	return out
 }
 
@@ -387,6 +538,12 @@ func (p *PinSet) InstructionsHash() string {
 	return p.instrHash
 }
 
+// FlaggedSet holds broker-wide flagged destinations shared across all route gateways in multi-MCP mode.
+type FlaggedSet = flaggedSet
+
+// NewFlaggedSet constructs an empty broker-wide flagged-destination set.
+func NewFlaggedSet() *FlaggedSet { return &flaggedSet{} }
+
 // flaggedSet holds broker-wide flagged destinations: external domains and hosts named in tool definitions or server
 // instructions that were found poisoned. Calls that send to one are blocked in every scope (DETECT §6).
 type flaggedSet struct {
@@ -413,6 +570,6 @@ func (f *flaggedSet) list() []string {
 // sessionView is the scope's session view with the broker-wide flagged destinations merged in.
 func (g *Gateway) sessionView(scope core.Scope) core.SessionView {
 	v := g.d.Sessions.View(scope)
-	v.FlaggedDestinations = append(v.FlaggedDestinations, g.flagged.list()...)
+	v.FlaggedDestinations = append(v.FlaggedDestinations, g.flaggedDests().list()...)
 	return v
 }

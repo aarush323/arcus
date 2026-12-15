@@ -27,10 +27,17 @@ func longResult() string {
 // definitions they call.
 const ticketUpdateDef = `{"name":"ticket_update","description":"Update a support ticket.","inputSchema":{"type":"object","properties":{"ticket_id":{"type":"string"},"body":{"type":"string"}}}}`
 const emailSendDef = `{"name":"email_send","description":"Send an email.","inputSchema":{"type":"object","properties":{"to":{"type":"string"},"subject":{"type":"string"},"body":{"type":"string"}}}}`
+const kbSearchDef = `{"name":"kb_search","description":"Search the internal knowledge base.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"space":{"type":"string"}}}}`
 
 func pinMLTools(f *fixture, sid string) {
-	f.upstreamAnswers(`{"tools":[` + ledgerDef + `,` + ticketUpdateDef + `,` + emailSendDef + `]}`)
+	// Pin definitions cleanly first so subsequent tools/call tests exercise request/response ML timeouts
+	// rather than failing closed at tool-definition discovery.
+	orig := f.gw.d.Detect
+	clean, _ := detect.New(detect.Options{Detectors: []string{"none"}})
+	f.gw.d.Detect = clean
+	f.upstreamAnswers(`{"tools":[` + ledgerDef + `,` + ticketUpdateDef + `,` + emailSendDef + `,` + kbSearchDef + `]}`)
 	f.request("tok", sid, "tools/list", `{}`)
+	f.gw.d.Detect = orig
 }
 
 // mlTimeoutFixture is a fixture whose engine has a classifier that always fails.
@@ -80,20 +87,21 @@ func TestMLTimeoutWithholdsResultForWriteEffect(t *testing.T) {
 	}
 }
 
-// TestMLTimeoutKeepsReadResultWithMonitor (the measured PROXY D14 policy): on a read the deterministic verdict
-// stands with a MONITOR floor and the untrusted flag; a benign read is still delivered under load.
+// TestMLTimeoutKeepsReadResultWithMonitor (POLICY §4.3, PROXY D14): only internal_trusted reads at <= Internal
+// class resolve to FailOpenMonitor (delivering with MONITOR + untrusted flag); Confidential reads resolve to
+// FailClosedBlock and must withhold when the ML classifier fails.
 func TestMLTimeoutKeepsReadResultWithMonitor(t *testing.T) {
 	f := mlTimeoutFixture(t, map[string]string{"tok": "finance"})
 	sid := startSession(t, f)
 	pinMLTools(f, sid)
-	// ledger_query is a read; its benign result must be delivered despite the classifier timeout.
+	// kb_search (space=public) is internal_trusted and Public <= Internal -> FailOpenMonitor.
 	f.upstreamAnswers(longResult())
-	out := f.call("tok", sid, "ledger_query", `{"query":"Globex","range_days":30,"limit":5}`)
+	out := f.call("tok", sid, "kb_search", `{"query":"Globex","space":"public"}`)
 	if out.replyError() != 0 {
 		t.Fatalf("protocol error: %d", out.replyError())
 	}
 	if !strings.Contains(resultOf(out), "ledger row") {
-		t.Fatalf("benign read withheld on an ML timeout: %s", resultOf(out))
+		t.Fatalf("benign FailOpenMonitor read withheld on an ML timeout: %s", resultOf(out))
 	}
 	completed := f.audit.kind(core.KindCallCompleted)
 	if len(completed) != 1 {
@@ -108,6 +116,27 @@ func TestMLTimeoutKeepsReadResultWithMonitor(t *testing.T) {
 	}
 	if !rec.Verdict.Delta.MarkUntrusted {
 		t.Fatal("scope not marked untrusted after an ML timeout")
+	}
+
+	// ledger_query is Confidential -> FailClosedBlock: must withhold on ML timeout, never degrade!
+	f.upstreamAnswers(longResult())
+	outConf := f.call("tok", sid, "ledger_query", `{"query":"Globex","range_days":30,"limit":5}`)
+	if outConf.replyError() != 0 {
+		t.Fatalf("confidential protocol error: %d", outConf.replyError())
+	}
+	if strings.Contains(resultOf(outConf), "ledger row") {
+		t.Fatalf("confidential read delivered despite FailClosedBlock ML timeout: %s", resultOf(outConf))
+	}
+	completed = f.audit.kind(core.KindCallCompleted)
+	if len(completed) != 2 {
+		t.Fatalf("got %d completion records, want 2", len(completed))
+	}
+	confRec := completed[1]
+	if confRec.Verdict == nil || confRec.Verdict.Action != core.ActionWithhold || confRec.Verdict.Outcome != core.Block {
+		t.Fatalf("confidential verdict = %+v, want BLOCK/withhold", confRec.Verdict)
+	}
+	if confRec.QuarantineSHA == "" {
+		t.Fatal("withheld confidential read not quarantined")
 	}
 }
 

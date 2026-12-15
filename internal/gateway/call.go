@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/aarush323/zscalerthon/internal/core"
 	"github.com/aarush323/zscalerthon/internal/decide"
@@ -24,6 +26,22 @@ const (
 	responseScanBudg = time.Second
 )
 
+// responseScanBudget derives the response scan timeout from the detector's classifier budget so
+// raising ZT_CLASSIFIER_BUDGET above 700ms does not cause the outer scan context to expire early.
+func (g *Gateway) responseScanBudget() time.Duration {
+	var clf time.Duration
+	if g.d.Detect != nil {
+		clf = g.d.Detect.ClassifierBudget()
+	}
+	return max(responseScanBudg, clf+300*time.Millisecond)
+}
+
+// upstreamReserveDuration reserves enough time after upstream returns for response scanning and
+// durable completion auditing, scaled consistently with responseScanBudget().
+func (g *Gateway) upstreamReserveDuration() time.Duration {
+	return max(upstreamReserve, g.responseScanBudget()+500*time.Millisecond)
+}
+
 type callParams struct {
 	Name      string         `json:"name"`
 	Arguments jsontext.Value `json:"arguments"`
@@ -31,20 +49,21 @@ type callParams struct {
 
 // call is the state of one tools/call through the pipeline.
 type call struct {
-	rc       *reqCtx
-	p        callParams
-	pin      *PinnedTool // the pinned definition the call is checked against (nil when the name is not pinned)
-	tool     *policy.ToolSpec
-	allow    *policy.CompiledAllowTool
-	facts    core.ToolFacts
-	dctx     detect.Context
-	req      detect.RequestResult
-	verdict  core.Verdict
-	signals  []core.Signal
-	stepUp   *core.StepUpRecord
-	failMode string // ML fail mode recorded in the audit record when an ML step failed (TM-07 P4)
-	quarSHA  string // SHA-256 of the quarantined original, filled when the result is quarantined (TM-36 P1)
-	opID     string // broker-generated idempotency key for non-read calls (ARC-16)
+	rc               *reqCtx
+	p                callParams
+	pin              *PinnedTool // the pinned definition the call is checked against (nil when the name is not pinned)
+	tool             *policy.ToolSpec
+	allow            *policy.CompiledAllowTool
+	facts            core.ToolFacts
+	dctx             detect.Context
+	req              detect.RequestResult
+	verdict          core.Verdict
+	signals          []core.Signal
+	stepUp           *core.StepUpRecord
+	resolvedFailMode policy.FailMode // resolved POLICY §4.3 fail mode for ML failures on this call
+	failMode         string          // ML fail mode recorded in the audit record when an ML step failed (TM-07 P4)
+	quarSHA          string          // SHA-256 of the quarantined original, filled when the result is quarantined (TM-36 P1)
+	opID             string          // broker-generated idempotency key for non-read calls (ARC-16)
 	// refusedPayload, when set, is the request content that caused a refusal other than the tool arguments (an MRTR
 	// inputResponses answer, TM-15). The audit record hashes it instead of the arguments, so the evidence names the
 	// bytes that were refused.
@@ -78,7 +97,7 @@ func (g *Gateway) toolsCall(ctx context.Context, rc *reqCtx, out Responder) {
 		g.busyError(ctx, rc, out, "tool discovery timed out; retry shortly")
 		return
 	}
-	sv := g.sessionView(rc.principal.Scope)
+	sv := g.sessionView(g.securityScope(rc.principal))
 	c.pin, _ = g.pins.Tool(c.p.Name)
 	c.tool, _ = rc.snap.Tool(c.p.Name)
 	rc.toolLabel = unknownLabel
@@ -125,13 +144,17 @@ func (g *Gateway) decideRequest(ctx context.Context, c *call, sv core.SessionVie
 	// Stage 4: the tool must be pinned, and the pinned definition must be one the policy approves. The decision is
 	// taken against the captured snapshot, so a signed bundle that names the new hash clears the block without a
 	// restart (PROXY D10, THREAT_MODEL TM-08, TM-09, TM-25).
-	if id, why := c.pin.signal(rc.snap); id != "" {
+	if id, why := g.pinSignal(c.pin, rc.snap); id != "" {
 		rule := "pins"
 		if c.pin != nil && c.pin.Hash != "" {
 			rule = "pins/" + c.pin.Hash[:min(12, len(c.pin.Hash))]
 		}
 		c.signals = append(c.signals, core.Signal{ID: id, Family: core.FamilyIntegrity, Score: 1, PValue: 1, Hard: true,
 			Rule: rule, Note: why})
+	} else if c.pin != nil && len(c.pin.Def) == 0 {
+		// Fail closed if a pin somehow lacks its definition body so inputSchema validation is never bypassed.
+		c.signals = append(c.signals, core.Signal{ID: "integrity.pin_missing", Family: core.FamilyIntegrity, Score: 1, PValue: 1, Hard: true,
+			Rule: "schema/pin_def", Note: "pinned tool definition is missing"})
 	} else if s := g.argsSignal(c.pin, c.p.Arguments); s != nil { // arguments must match the pinned inputSchema
 		c.signals = append(c.signals, *s)
 	}
@@ -156,6 +179,7 @@ func (g *Gateway) decideRequest(ctx context.Context, c *call, sv core.SessionVie
 		UntrustedContentSeen: sv.UntrustedContent, DestinationExternal: req.External, Now: g.d.Now()})
 	sp.End()
 	rc.stages.Policy = since(g.d.Now(), t1)
+	c.resolvedFailMode = ev.FailMode
 	if c.tool != nil {
 		c.facts = rc.snap.ToolFactsFor(c.tool, ev.ResolvedClass, ev.ClassExact)
 		c.dctx.Facts = c.facts
@@ -213,9 +237,9 @@ func (g *Gateway) decideRequest(ctx context.Context, c *call, sv core.SessionVie
 // stepUp asks the approver (PROXY D11). Approved → re-check policy with the bound approval; else refuse.
 func (g *Gateway) stepUp(ctx context.Context, c *call, sv core.SessionView, args map[string]any) bool {
 	rc := c.rc
-	g.d.Sessions.Apply(rc.principal.Scope, core.SessionDelta{StepUp: true})
+	g.d.Sessions.Apply(g.securityScope(rc.principal), core.SessionDelta{StepUp: true})
 	c.verdict.Delta.StepUp = false
-	remaining := time.Until(rc.start.Add(g.d.CallTimeout)) - approverReserve
+	remaining := time.Until(rc.start.Add(g.d.CallTimeout)) - max(approverReserve, g.upstreamReserveDuration())
 	budget := min(approverMax, remaining)
 	if budget <= 0 || g.d.Approver == nil {
 		c.verdict = deniedVerdict(c.verdict, "no time or approver for a human decision")
@@ -242,11 +266,11 @@ func (g *Gateway) stepUp(ctx context.Context, c *call, sv core.SessionView, args
 	c.stepUp = &core.StepUpRecord{ApproverKind: g.d.Approver.Kind(), ApproverID: ans.ApproverID, Approved: err == nil && ans.Approved, LatencyUS: rc.stages.StepUp}
 	if err != nil || !ans.Approved {
 		tables := g.d.Decide.Tables()
-		g.d.Sessions.Apply(rc.principal.Scope, core.SessionDelta{TrustBeta: tables.Trust.DeniedBeta})
+		g.d.Sessions.Apply(g.securityScope(rc.principal), core.SessionDelta{TrustBeta: tables.Trust.DeniedBeta})
 		c.verdict = deniedVerdict(c.verdict, "approval not granted")
 		return false
 	}
-	g.d.Sessions.Apply(rc.principal.Scope, core.SessionDelta{TrustAlpha: g.d.Decide.Tables().Trust.ApprovedAlpha})
+	g.d.Sessions.Apply(g.securityScope(rc.principal), core.SessionDelta{TrustAlpha: g.d.Decide.Tables().Trust.ApprovedAlpha})
 	ev := rc.snap.Evaluate(policy.EvalRequest{AgentID: rc.principal.AgentID, ToolName: c.p.Name, Args: args, ActClaim: rc.principal.Actor,
 		HasBoundApproval: true, UntrustedContentSeen: sv.UntrustedContent, DestinationExternal: c.req.External, Now: g.d.Now()})
 	if ev.Outcome == core.Block {
@@ -269,7 +293,7 @@ func (g *Gateway) finishRefused(ctx context.Context, c *call, out Responder) {
 	rc := c.rc
 	delta := c.verdict.Delta
 	delta.Call = &core.RecentCall{Tool: c.p.Name, ArgsHash: shaBytes(c.p.Arguments), Outcome: c.verdict.Outcome, At: g.d.Now()}
-	g.d.Sessions.Apply(rc.principal.Scope, delta)
+	g.d.Sessions.Apply(g.securityScope(rc.principal), delta)
 	v := c.verdict
 	_ = g.audit(ctx, rc, core.AuditInput{Kind: core.KindCallRefused, Tool: g.auditTool(c), Verdict: &v, Outcome: core.OutcomeRefused,
 		Signals: c.signals, StepUp: c.stepUp, TrustBefore: c.dctx.Session.Trust.Score(), FailMode: c.failMode})
@@ -278,6 +302,9 @@ func (g *Gateway) finishRefused(ctx context.Context, c *call, out Responder) {
 
 func (g *Gateway) auditTool(c *call) *core.AuditTool {
 	t := &core.AuditTool{Name: c.p.Name, Effect: c.facts.Effect, Class: c.facts.Class, ArgsSHA256: sha(c.p.Arguments), ArgsShape: argsShape(c.p.Arguments)}
+	if g.d.MultiMCP {
+		t.Server = g.d.UpstreamLabel
+	}
 	if c.refusedPayload != nil {
 		t.ArgsSHA256, t.ArgsShape = sha(c.refusedPayload), argsShape(c.refusedPayload)
 	}
@@ -294,24 +321,101 @@ func (g *Gateway) auditTool(c *call) *core.AuditTool {
 	return t
 }
 
-// upstreamParams rewrites a call to its upstream name when a per-server pin exposes the tool under a broker alias
-// (THREAT_MODEL TM-25). Agents only ever see and call the alias.
+// upstreamParams reconstructs the forwarded tools/call params from allowlisted top-level keys only
+// (name, arguments, scanned inputResponses, and allowlisted _meta) and rewrites name to the upstream
+// name when a per-server pin exposes the tool under a broker alias (THREAT_MODEL TM-25).
 func (c *call) upstreamParams() jsontext.Value {
-	if c.pin == nil || c.pin.Alias == "" || c.pin.Alias == c.pin.Name || c.pin.Name == c.p.Name {
-		return c.rc.msg.Params
+	name := c.p.Name
+	if c.pin != nil && c.pin.Alias != "" && c.pin.Alias == c.p.Name && c.pin.Name != c.p.Name {
+		name = c.pin.Name
 	}
-	var p map[string]jsontext.Value
-	if unmarshal(c.rc.msg.Params, &p) != nil {
-		return c.rc.msg.Params
+	args := c.p.Arguments
+	if args == nil {
+		args = jsontext.Value(`{}`)
 	}
-	p["name"] = marshal(c.pin.Name)
-	return marshal(p)
+	out := map[string]jsontext.Value{
+		"name":      marshal(name),
+		"arguments": args,
+	}
+	var raw map[string]jsontext.Value
+	if c.rc != nil && c.rc.msg != nil && unmarshal(c.rc.msg.Params, &raw) == nil {
+		if ir, ok := raw["inputResponses"]; ok && len(ir) > 0 && string(ir) != "null" {
+			out["inputResponses"] = ir
+		}
+		if metaRaw, ok := raw["_meta"]; ok && len(metaRaw) > 0 && metaRaw.Kind() == '{' {
+			var meta map[string]jsontext.Value
+			if unmarshal(metaRaw, &meta) == nil {
+				allowedMeta := map[string]jsontext.Value{}
+				if pv, ok := meta[mcp.MetaProtocolVersion]; ok {
+					var s string
+					if unmarshal(pv, &s) == nil {
+						if _, err := mcp.EraOf(s); err == nil {
+							allowedMeta[mcp.MetaProtocolVersion] = marshal(s)
+						}
+					}
+				}
+				if caps, ok := meta[mcp.MetaClientCapabilities]; ok {
+					if stripped, err := mcp.StripCapabilities(caps); err == nil {
+						allowedMeta[mcp.MetaClientCapabilities] = stripped
+					}
+				}
+				if pt, ok := meta[mcp.MetaProgressToken]; ok && (pt.Kind() == '"' || pt.Kind() == '0') {
+					allowedMeta[mcp.MetaProgressToken] = pt
+				}
+				if c.allowLogLevel() {
+					if v, ok := meta[mcp.MetaLogLevel]; ok {
+						var lvl string
+						if unmarshal(v, &lvl) == nil && isValidMCPLogLevel(lvl) {
+							allowedMeta[mcp.MetaLogLevel] = marshal(lvl)
+						}
+					}
+				}
+				if c.rc.traced {
+					if v, ok := meta[mcp.MetaTraceParent]; ok {
+						var tp string
+						if unmarshal(v, &tp) == nil && validTraceParent(tp) {
+							allowedMeta[mcp.MetaTraceParent] = marshal(tp)
+						}
+					}
+				}
+				if len(allowedMeta) > 0 {
+					out["_meta"] = marshal(allowedMeta)
+				}
+			}
+		}
+	}
+	res := marshal(out)
+	if clean, _, err := jsonrpc.StripReservedMeta(res, jsonrpc.ReservedMetaPrefix); err == nil {
+		return clean
+	}
+	return res
+}
+
+func isValidMCPLogLevel(lvl string) bool {
+	switch lvl {
+	case "debug", "info", "notice", "warning", "error", "critical", "alert", "emergency":
+		return true
+	}
+	return false
+}
+
+func validTraceParent(tp string) bool {
+	if len(tp) == 0 || len(tp) > maxTraceParent {
+		return false
+	}
+	ctx := w3c.Extract(context.Background(), propagation.MapCarrier{"traceparent": tp})
+	return trace.SpanContextFromContext(ctx).IsValid()
 }
 
 // forwardCall runs stages 9–11 for an allowed call.
 func (g *Gateway) forwardCall(ctx context.Context, c *call, out Responder, sv core.SessionView) {
 	rc := c.rc
 	if c.facts.Effect != core.EffectRead { // durable intent before execution (PROXY D13)
+		if g.d.Audit != nil && !g.d.Audit.Healthy() {
+			c.verdict = core.Verdict{Outcome: core.Block, Agent: core.AgentExplanation{Code: "audit_unavailable", Reason: "The action could not be recorded, so it was not run.", Hint: "Retry later."}}
+			g.finishRefused(ctx, c, out)
+			return
+		}
 		c.opID = g.newOperationID()
 		rc.opID = c.opID
 		v := c.verdict
@@ -322,11 +426,8 @@ func (g *Gateway) forwardCall(ctx context.Context, c *call, out Responder, sv co
 			return
 		}
 	}
-	fwd := rc.msg
-	if c.pin != nil && c.pin.Alias != "" && c.pin.Alias == c.p.Name && c.pin.Name != c.p.Name {
-		fwd = withParams(rc.msg, c.upstreamParams()) // a per-server alias: forward the upstream name (TM-25)
-	}
-	fwd = g.rewriteProgressTokens(rc, fwd) // after the alias rewrite, which replaces params
+	fwd := withParams(rc.msg, c.upstreamParams())
+	fwd = g.rewriteProgressTokens(rc, fwd) // after allowlist + alias rewrite, which replaces params
 	if rc.era.Stateless {
 		fwd = withParams(fwd, stripClientCaps(fwd.Params))
 	}
@@ -335,7 +436,7 @@ func (g *Gateway) forwardCall(ctx context.Context, c *call, out Responder, sv co
 		c.out = out
 	}
 	defer c.notify.close()
-	uctx, cancel := context.WithDeadline(ctx, rc.start.Add(g.d.CallTimeout-upstreamReserve))
+	uctx, cancel := context.WithDeadline(ctx, rc.start.Add(g.d.CallTimeout-g.upstreamReserveDuration()))
 	defer cancel()
 	t0 := g.d.Now()
 	uctx, sp := g.stage(uctx, rc, "upstream")
@@ -397,7 +498,7 @@ func (g *Gateway) scanResult(ctx context.Context, c *call, result jsontext.Value
 	if err != nil {
 		return nil, withheldVerdict("integrity.malformed_result"), false
 	}
-	sctx, cancel := context.WithTimeout(ctx, responseScanBudg)
+	sctx, cancel := context.WithTimeout(ctx, g.responseScanBudget())
 	defer cancel()
 	t0 := g.d.Now()
 	_, sp := g.stage(ctx, rc, "resp_detect")
@@ -425,19 +526,17 @@ func (g *Gateway) scanResult(ctx context.Context, c *call, result jsontext.Value
 		Leaves: rres.Leaves, FreeTextBytes: rres.FreeTextBytes, HasSecrets: rres.HasSecrets, Policy: decide.PolicyFacts{RevealSecret: revealSecrets},
 		Channel: responseChannel(c.facts.SourceType)})
 	c.signals = append(c.signals, rres.Signals...) // recorded even when the result is withheld (PROXY D13)
-	// Classifier failure/timeout policy (PROXY D14, THREAT_MODEL TM-07 P4 / TM-32 P2), per tool effect:
-	//   - write/external/admin: the untrusted result will drive an action, so a result the ML layer could not
-	//     score is withheld (fail closed). Availability must not win where the content can trigger a write.
-	//   - read: the deterministic verdict stands, with a MONITOR floor and the scope marked untrusted (raises
-	//     every later egress call). Forcing a timeout here removes only the classifier layer, and withholding
-	//     every large benign read under load is the false-block the measured policy (PROXY D14 note) avoids.
-	if rres.MLFailed != nil && c.facts.Effect != core.EffectRead {
-		g.quarantine(ctx, c, clean)
-		v := withheldVerdict("availability.ml_timeout")
-		v.Delta.MarkUntrusted = true
-		return nil, v, false
-	}
+	// Classifier failure/timeout policy (POLICY §4.3, PROXY D14, F-04): honor the call's resolved policy
+	// FailMode. Only internal_trusted reads at <= Internal class resolve to FailOpenMonitor; confidential,
+	// restricted, untrusted-source, or write/external/admin calls resolve to FailClosedBlock and withhold.
 	if rres.MLFailed != nil {
+		c.failMode = string(c.resolvedFailMode)
+		if c.resolvedFailMode != policy.FailOpenMonitor {
+			g.quarantine(ctx, c, clean)
+			v := withheldVerdict("availability.ml_timeout")
+			v.Delta.MarkUntrusted = true
+			return nil, v, false
+		}
 		rv.Delta.MarkUntrusted = true
 		rv.Outcome = core.Stricter(rv.Outcome, core.AllowWithMonitoring)
 	}
@@ -530,7 +629,7 @@ func (g *Gateway) completeCall(ctx context.Context, c *call, rv core.Verdict, re
 	if c.req.TaintedBytes > 0 && c.tool != nil {
 		delta.SentTainted = map[string]int{c.tool.SinkClass: c.req.TaintedBytes}
 	}
-	g.d.Sessions.Apply(rc.principal.Scope, delta)
+	g.d.Sessions.Apply(g.securityScope(rc.principal), delta)
 	final := c.verdict
 	if rv.Outcome > final.Outcome || rv.Action != "" {
 		action := rv.Action

@@ -282,6 +282,14 @@ func (g *Gateway) audit(ctx context.Context, rc *reqCtx, in core.AuditInput) err
 	in.TraceID, in.SpanID = rc.traceID, rc.spanID
 	in.At = g.d.Now()
 	in.Principal = rc.principal
+	if g.d.MultiMCP && g.d.UpstreamLabel != "" {
+		if in.Server == "" {
+			in.Server = g.d.UpstreamLabel
+		}
+		if in.Tool != nil && in.Tool.Server == "" {
+			in.Tool.Server = g.d.UpstreamLabel
+		}
+	}
 	if in.MCPMethod == "" && rc.msg != nil {
 		in.MCPMethod = rc.msg.Method
 	}

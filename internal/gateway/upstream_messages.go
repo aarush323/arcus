@@ -15,6 +15,7 @@ import (
 	"github.com/aarush323/zscalerthon/internal/detect"
 	"github.com/aarush323/zscalerthon/internal/jsonrpc"
 	"github.com/aarush323/zscalerthon/internal/mcp"
+	"github.com/aarush323/zscalerthon/internal/policy"
 )
 
 // Upstream-message handling during a call (PROXY D5b, D6, D8b; THREAT_MODEL TM-10, TM-29). Every message the
@@ -192,7 +193,7 @@ func (g *Gateway) scanUpstreamMessage(ctx context.Context, c *call, n *jsonrpc.M
 	if err != nil {
 		return nil, false
 	}
-	sctx, cancel := context.WithTimeout(ctx, responseScanBudg)
+	sctx, cancel := context.WithTimeout(ctx, g.responseScanBudget())
 	defer cancel()
 	t0 := g.d.Now()
 	res, err := g.d.Detect.Response(sctx, clean, c.dctx)
@@ -202,6 +203,18 @@ func (g *Gateway) scanUpstreamMessage(ctx context.Context, c *call, n *jsonrpc.M
 		_ = g.audit(context.WithoutCancel(ctx), c.rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "upstream_message_withheld",
 			Signals: []core.Signal{{ID: "availability.detector_timeout", Family: core.FamilyAvailability, PValue: 1, Rule: "notify/scan"}}})
 		return nil, false
+	}
+	if res.MLFailed != nil {
+		c.failMode = string(c.resolvedFailMode)
+		if c.resolvedFailMode != policy.FailOpenMonitor {
+			c.signals = append(c.signals, res.Signals...)
+			g.d.Sessions.Apply(g.securityScope(c.rc.principal), core.SessionDelta{MarkUntrusted: true})
+			_ = g.audit(context.WithoutCancel(ctx), c.rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "upstream_message_withheld",
+				Signals: res.Signals, FailMode: c.failMode})
+			return nil, false
+		}
+		c.verdict.Delta.MarkUntrusted = true
+		c.verdict.Outcome = core.Stricter(c.verdict.Outcome, core.AllowWithMonitoring)
 	}
 	if res.Truncated {
 		signals := append([]core.Signal(nil), res.Signals...)
@@ -222,14 +235,47 @@ func (g *Gateway) scanUpstreamMessage(ctx context.Context, c *call, n *jsonrpc.M
 		return nil, false
 	}
 	v := g.d.Decide.Decide(decide.Facts{Phase: decide.Response, AgentID: c.rc.principal.AgentID, Tool: c.facts, Signals: res.Signals,
-		Leaves: res.Leaves, FreeTextBytes: res.FreeTextBytes, HasSecrets: res.HasSecrets})
+		Leaves: res.Leaves, FreeTextBytes: res.FreeTextBytes, HasSecrets: res.HasSecrets, Channel: responseChannel(c.facts.SourceType)})
 	c.signals = append(c.signals, res.Signals...)
+	// Apply security deltas (flagged destinations, provenance, taint, untrusted flag) immediately to the
+	// shared security scope BEFORE delivering the SSE notification frame so concurrent cross-MCP requests
+	// observe the updated taint/untrusted state even before the streaming call completes.
+	notifyDelta := v.Delta
+	if res.MLFailed != nil {
+		notifyDelta.MarkUntrusted = true
+	}
 	switch v.Action {
 	case core.ActionWithhold:
+		for _, d := range res.Destinations {
+			notifyDelta.FlagDests = append(notifyDelta.FlagDests, d...)
+		}
+		if len(notifyDelta.FlagDests) > 0 {
+			g.flaggedDests().add(notifyDelta.FlagDests)
+		}
+		g.d.Sessions.Apply(g.securityScope(c.rc.principal), notifyDelta)
 		_ = g.audit(context.WithoutCancel(ctx), c.rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "upstream_message_withheld",
 			Signals: res.Signals})
 		return nil, false
 	case core.ActionSanitize:
+		for _, p := range v.QuarantinePaths {
+			notifyDelta.FlagDests = append(notifyDelta.FlagDests, res.Destinations[p]...)
+		}
+	}
+	label, _ := g.d.Decide.Tables().ResponseThresholds(responseChannel(c.facts.SourceType))
+	for _, l := range res.Leaves {
+		if l.Tripwire || l.Score >= label {
+			notifyDelta.FlagDests = append(notifyDelta.FlagDests, res.Destinations[l.Path]...)
+		}
+	}
+	if len(notifyDelta.FlagDests) > 0 {
+		g.flaggedDests().add(notifyDelta.FlagDests)
+	}
+	notifyDelta.Provenance = res.Provenance
+	if res.Taint != nil {
+		notifyDelta.AddTaint = append(notifyDelta.AddTaint, *res.Taint)
+	}
+	g.d.Sessions.Apply(g.securityScope(c.rc.principal), notifyDelta)
+	if v.Action == core.ActionSanitize {
 		body, err := detect.Sanitize(clean, v, res.SecretValues, nil)
 		if err != nil {
 			return nil, false
@@ -306,7 +352,7 @@ func (g *Gateway) scanElicitation(ctx context.Context, c *call, n *jsonrpc.Messa
 	if len(texts) == 0 {
 		return detect.ResponseResult{}
 	}
-	sctx, cancel := context.WithTimeout(ctx, responseScanBudg)
+	sctx, cancel := context.WithTimeout(ctx, g.responseScanBudget())
 	defer cancel()
 	res, err := g.d.Detect.Response(sctx, marshal(map[string][]string{"fields": texts}), c.dctx)
 	if err != nil {

@@ -1,0 +1,147 @@
+# Multi-MCP upstream override stacked on top of deploy/docker-compose.yml + deploy/docker-compose.scale.yml.
+# Usage:
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml -f deploy/docker-compose.multimcp.yml up -d
+#
+# Preserves all Zero-Trust invariants (ZT_STRICT_MODE=true, segmented internal networks, broker-only upstream mTLS
+# requiring CN=broker, signed policy bundles) while demonstrating multi-MCP routing:
+#   - Clears ZT_UPSTREAM_URL ("") so it does not conflict with ZT_UPSTREAMS.
+#   - Runs two upstream AcmeSim instances on zt_upstream (`acmesim` and `acmesim-hr`, both on port 9000) and routes
+#     downstream requests at /mcp/core -> https://acmesim:9000/mcp and /mcp/hr -> https://acmesim-hr:9000/mcp.
+#   - Policy Pins / TM-25: Multi-MCP mode requires a signed policy bundle with explicit `pins:` entries scoped to
+#     `server: core` and `server: hr`. `policy-init` runs after `issuer-init`, verifies any existing bundle, and signs
+#     policy/acme.multimcp.yaml (26 tools x 2 servers with distinct aliases) into /var/lib/zt/policy/acme.yaml using
+#     the offline policy key. Broker depends on it completing, so a fresh stack never starts with the unpinned baseline.
+#   - TLS / SAN Note: `issuer-init-hr` runs offline (network_mode: none) after `issuer-init` and, using the same
+#     `acmesim` image's OpenSSL against the offline internal CA in zt_issuer_keys, mints a dedicated leaf cert/key
+#     with DNS SAN `acmesim-hr` (CN `acmesim-hr`) into its own `zt_sim_hr_keys` volume. `acmesim-hr` mounts only that
+#     leaf volume (never the CA) with broker-only mTLS (`--require-client-cn broker`), so strict TLS hostname
+#     verification for `https://acmesim-hr:9000/mcp` succeeds in ZT_STRICT_MODE=true while preserving key custody.
+
+services:
+  issuer-init-hr:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.sim
+    depends_on:
+      issuer-init:
+        condition: service_completed_successfully
+    network_mode: none
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        mkdir -p /shared/sim-hr
+        if [ ! -f /shared/sim-hr/acmesim-hr.crt ] || [ ! -f /shared/sim-hr/acmesim-hr.key ]; then
+          openssl genpkey -algorithm ED25519 -out /shared/sim-hr/acmesim-hr.key
+          openssl req -new -key /shared/sim-hr/acmesim-hr.key \
+            -subj "/CN=acmesim-hr/O=Arcus ZeroTrust" -out /tmp/acmesim-hr.csr
+          cat > /tmp/acmesim-hr.ext <<'EOF'
+        basicConstraints=critical,CA:FALSE
+        keyUsage=critical,digitalSignature
+        extendedKeyUsage=serverAuth
+        subjectAltName=DNS:acmesim-hr,DNS:localhost,IP:127.0.0.1
+        EOF
+          openssl x509 -req -in /tmp/acmesim-hr.csr \
+            -CA /shared/issuer/pki/ca.crt -CAkey /shared/issuer/pki/ca.key \
+            -set_serial "0x$(openssl rand -hex 16)" -days 90 -sha256 \
+            -extfile /tmp/acmesim-hr.ext -out /shared/sim-hr/acmesim-hr.crt
+          rm -f /tmp/acmesim-hr.csr /tmp/acmesim-hr.ext
+        fi
+        chown -R 65534:65534 /shared/sim-hr
+        chmod 600 /shared/sim-hr/acmesim-hr.key
+        chmod 644 /shared/sim-hr/acmesim-hr.crt
+    volumes:
+      - zt_issuer_keys:/shared/issuer:ro
+      - zt_sim_hr_keys:/shared/sim-hr
+    restart: "no"
+
+  # One-shot offline signer for the multi-MCP policy bundle. issuer-init signs the baseline acme.yaml on a fresh
+  # volume; this replaces it with the server-scoped pinned bundle, while preserving an already-active multi-MCP
+  # bundle (so a later version approved by demo-pins.sh is not rolled back on restart).
+  policy-init:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.sim
+    depends_on:
+      issuer-init:
+        condition: service_completed_successfully
+    network_mode: none
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        current=""
+        if [ -f /shared/policy/acme.yaml ]; then
+          current=$(zt-policy verify --keyring /shared/public/policy.pub \
+            --in /shared/policy/acme.yaml 2>/dev/null || true)
+        fi
+        case "$$current" in
+          *bundle_id=acme-global-multimcp-v1*) ;;
+          *)
+            zt-policy sign --key /shared/issuer/policy.key --key-id demo-policy-k1 \
+              --in /opt/acmesim/policy/acme.multimcp.yaml --out /shared/policy/acme.yaml
+            chmod 644 /shared/policy/acme.yaml
+            ;;
+        esac
+    volumes:
+      - zt_issuer_keys:/shared/issuer:ro
+      - zt_public_keys:/shared/public:ro
+      - zt_policy:/shared/policy
+      - ../policy/acme.multimcp.yaml:/opt/acmesim/policy/acme.multimcp.yaml:ro
+    restart: "no"
+
+  acmesim-hr:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.sim
+    depends_on:
+      issuer-init-hr:
+        condition: service_completed_successfully
+    command:
+      - /usr/local/bin/acmesim
+      - --http
+      - :9000
+      - --tls-cert
+      - /var/lib/acmesim-keys/acmesim-hr.crt
+      - --tls-key
+      - /var/lib/acmesim-keys/acmesim-hr.key
+      - --client-ca
+      - /var/lib/zt/public/ca.crt
+      - --require-client-cn
+      - broker
+      - --data
+      - /opt/acmesim/data
+      - --policy
+      - /opt/acmesim/policy/acme.yaml
+      - --effects
+      - /tmp/effects.jsonl
+      - --era
+      - "2026-07-28"
+    user: "65534:65534"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - zt_sim_hr_keys:/var/lib/acmesim-keys:ro
+      - zt_public_keys:/var/lib/zt/public:ro
+    networks:
+      - zt_upstream
+    restart: unless-stopped
+
+  broker:
+    depends_on:
+      acmesim-hr:
+        condition: service_started
+      policy-init:
+        condition: service_completed_successfully
+    environment:
+      # Explicitly clear ZT_UPSTREAM_URL so it does not conflict with ZT_UPSTREAMS.
+      ZT_UPSTREAM_URL: ""
+      ZT_UPSTREAMS: "core=https://acmesim:9000/mcp,hr=https://acmesim-hr:9000/mcp"
+
+volumes:
+  zt_sim_hr_keys:

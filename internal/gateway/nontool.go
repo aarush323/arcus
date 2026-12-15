@@ -82,7 +82,7 @@ func inputResponses(params jsontext.Value) jsontext.Value {
 // blocks (fail closed, PROXY D14).
 func (g *Gateway) scanRequestPayload(ctx context.Context, rc *reqCtx, facts core.ToolFacts, payload jsontext.Value) (core.Verdict, []core.Signal, bool) {
 	dctx := detect.Context{Snap: rc.snap, Agent: rc.agent, ToolNames: g.pins.Names(),
-		Facts: facts, Session: g.sessionView(rc.principal.Scope), Now: g.d.Now(), AgentID: rc.principal.AgentID}
+		Facts: facts, Session: g.sessionView(g.securityScope(rc.principal)), Now: g.d.Now(), AgentID: rc.principal.AgentID}
 	res, err := g.d.Detect.Request(ctx, payload, dctx)
 	if err != nil {
 		// A payload the detectors cannot read must not leave the broker (PROXY D14).
@@ -110,6 +110,15 @@ func (g *Gateway) scanRequestPayload(ctx context.Context, rc *reqCtx, facts core
 				Reason: "The request was too large to inspect completely, so it was blocked.",
 				Hint:   "Reduce the size of the request."},
 		}, signals, false
+	}
+	if res.MLFailed != nil {
+		return core.Verdict{
+			Outcome:       core.Block,
+			Contributions: []core.Contribution{{Signal: "availability.detector_timeout", Share: 1}},
+			Agent: core.AgentExplanation{Code: "availability.ml_timeout",
+				Reason: "The security classifier timed out on a request payload, so it was blocked.",
+				Hint:   "Retry the request shortly."},
+		}, res.Signals, false
 	}
 	flows := rc.snap.EvaluateFlows(policy.FlowRequest{AgentID: rc.principal.AgentID, ToolName: facts.Tool,
 		CarriedClasses: res.CarriedClasses, DestinationExternal: res.External})

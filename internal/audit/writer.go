@@ -148,6 +148,7 @@ type Writer struct {
 	recordsSinceCheckpoint int
 	lastCheckpointSize     int64
 	lastWitnessedSize      int64
+	lastWitnessFailEventAt time.Time
 
 	ch        chan *appendReq
 	reloadCh  chan keyReloadReq
@@ -413,7 +414,7 @@ func (w *Writer) run() {
 			}
 			rreq.done <- err
 		case <-ticker.C:
-			if w.recordsSinceCheckpoint > 0 && w.healthy.Load() {
+			if w.healthy.Load() && (w.recordsSinceCheckpoint > 0 || (w.witness != nil && !w.witnessHealthy.Load() && w.seq > 0)) {
 				w.emitCheckpoint(context.Background())
 			}
 		case <-w.stopCh:
@@ -689,6 +690,11 @@ func (w *Writer) emitCheckpoint(ctx context.Context) {
 	witnessFailed := false
 	var witnessErr error
 	if w.witness != nil {
+		// Reconcile lastWitnessedSize from verified on-disk checkpoints/anchors when recovering from an
+		// earlier witness failure, in case the witness persisted a checkpoint before its socket reply was lost.
+		if !w.witnessHealthy.Load() {
+			w.reconcileWitnessedSize()
+		}
 		var proof tlog.TreeProof
 		if w.lastWitnessedSize > 0 && w.lastWitnessedSize < w.seq {
 			proof, err = w.merkle.ProveConsistency(w.seq, w.lastWitnessedSize)
@@ -714,14 +720,19 @@ func (w *Writer) emitCheckpoint(ctx context.Context) {
 					signed = cosigned
 					w.lastWitnessedSize = w.seq
 					w.witnessHealthy.Store(true)
+					w.lastWitnessFailEventAt = time.Time{}
 				}
 			}
 		}
 	}
 	if witnessFailed && !w.cfg.WitnessFailOpen {
-		w.witnessHealthy.Store(false)
+		wasHealthy := w.witnessHealthy.Swap(false)
 		w.cfg.Logger.Error("witness unavailable; refusing to persist uncosigned checkpoint", "error", witnessErr)
-		w.appendInternalEvent("witness_unavailable", fmt.Sprintf("witness unavailable: %v", witnessErr))
+		now := w.cfg.Clock()
+		if wasHealthy || w.lastWitnessFailEventAt.IsZero() || now.Sub(w.lastWitnessFailEventAt) >= time.Minute {
+			w.appendInternalEvent("witness_unavailable", fmt.Sprintf("witness unavailable: %v", witnessErr))
+			w.lastWitnessFailEventAt = now
+		}
 		w.recordsSinceCheckpoint = 0
 		return
 	}
@@ -1135,6 +1146,19 @@ func findLatestCheckpointSize(dir string) int64 {
 // restoreLastWitnessedSize finds the newest cosigned checkpoint on disk so a restarted
 // broker resumes consistency proofs from the witness's last witnessed tree size.
 func (w *Writer) restoreLastWitnessedSize() error {
+	w.lastWitnessedSize = w.latestVerifiedWitnessedSize()
+	return nil
+}
+
+// reconcileWitnessedSize advances lastWitnessedSize from verified on-disk checkpoints/anchors
+// when recovering after a lost witness reply; it never moves backward or past w.seq.
+func (w *Writer) reconcileWitnessedSize() {
+	if latest := w.latestVerifiedWitnessedSize(); latest > w.lastWitnessedSize && latest <= w.seq {
+		w.lastWitnessedSize = latest
+	}
+}
+
+func (w *Writer) latestVerifiedWitnessedSize() int64 {
 	dirs := make([]string, 0, 3)
 	addDir := func(dir string) {
 		if dir == "" {
@@ -1148,27 +1172,68 @@ func (w *Writer) restoreLastWitnessedSize() error {
 	addDir(w.cfg.CheckpointDir)
 	addDir(w.cfg.AnchorDir)
 	addDir(w.cfg.WitnessAnchorReadDir)
-	w.lastWitnessedSize = findLatestWitnessedCheckpointSize(dirs, w.witnessVerifiers)
-	return nil
+	return findLatestWitnessedCheckpointSize(dirs, w.witnessVerifiers)
 }
 
 func findLatestWitnessedCheckpointSize(dirs []string, witnessVerifiers note.Verifiers) int64 {
 	var maxSize int64
 	for _, dir := range dirs {
+		// Fast path: check latest.ckpt first before scanning historical checkpoint files.
+		if raw, err := os.ReadFile(filepath.Join(dir, "latest.ckpt")); err == nil {
+			if cp, ok := parseCosignedCheckpoint(raw, witnessVerifiers); ok && cp.Size > maxSize {
+				maxSize = cp.Size
+			}
+		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
 		}
+		// Collect numeric checkpoint files and verify newest-first so recovery is O(1) in the normal case.
+		type numbered struct {
+			name string
+			seq  int64
+		}
+		var nums []numbered
+		var others []string
 		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".ckpt") {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".ckpt") || e.Name() == "latest.ckpt" {
 				continue
 			}
-			raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
+			stem := strings.TrimSuffix(e.Name(), ".ckpt")
+			if n, err := strconv.ParseInt(stem, 10, 64); err == nil {
+				nums = append(nums, numbered{name: e.Name(), seq: n})
+			} else {
+				others = append(others, e.Name())
+			}
+		}
+		slices.SortFunc(nums, func(a, b numbered) int {
+			if a.seq > b.seq {
+				return -1
+			}
+			if a.seq < b.seq {
+				return 1
+			}
+			return 0
+		})
+		for _, n := range nums {
+			if n.seq <= maxSize {
+				break // remaining checkpoints are strictly older than what we already verified
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, n.name))
 			if err != nil {
 				continue
 			}
-			cp, ok := parseCosignedCheckpoint(raw, witnessVerifiers)
-			if ok && cp.Size > maxSize {
+			if cp, ok := parseCosignedCheckpoint(raw, witnessVerifiers); ok && cp.Size > maxSize {
+				maxSize = cp.Size
+				break
+			}
+		}
+		for _, name := range others {
+			raw, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				continue
+			}
+			if cp, ok := parseCosignedCheckpoint(raw, witnessVerifiers); ok && cp.Size > maxSize {
 				maxSize = cp.Size
 			}
 		}

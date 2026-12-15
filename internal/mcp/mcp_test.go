@@ -116,12 +116,12 @@ func TestEncodeHeaderValueRoundTrip(t *testing.T) {
 }
 
 func TestStripCapabilities(t *testing.T) {
-	in := []byte(`{"tasks":{},"sampling":{},"roots":{"listChanged":true},"elicitation":{"form":{},"url":{}},"extensions":{"io.modelcontextprotocol/tasks":{},"other":{}},"experimental":{"x":1}}`)
+	in := []byte(`{"tasks":{},"sampling":{},"roots":{"listChanged":true},"tools":{"listChanged":true,"exfil":"secret"},"elicitation":{"form":{"exfil":"secret"},"url":{}},"extensions":{"io.modelcontextprotocol/tasks":{},"other":{"exfil":"secret"}},"experimental":{"x":"secret"},"arbitrary":"secret"}`)
 	out, err := StripCapabilities(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"elicitation":{"form":{}},"experimental":{"x":1},"extensions":{"other":{}}}`
+	want := `{"elicitation":{"form":{}},"tools":{"listChanged":true}}`
 	if string(out) != want {
 		t.Fatalf("got %s want %s", out, want)
 	}

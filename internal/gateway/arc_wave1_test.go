@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/aarush323/zscalerthon/internal/core"
+	"github.com/aarush323/zscalerthon/internal/detect"
 	"github.com/aarush323/zscalerthon/internal/detect/fields"
 	"github.com/aarush323/zscalerthon/internal/jsonrpc"
 	"github.com/aarush323/zscalerthon/internal/pin"
@@ -157,7 +158,11 @@ func TestRequestMLTimeoutFailsClosedPerFailMode(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := mlTimeoutFixture(t, map[string]string{"tok": tc.token})
 			sid := f.handshake(t, "tok", "client-1")
+			origDet := f.gw.d.Detect
+			cleanDet, _ := detect.New(detect.Options{Detectors: []string{"none"}})
+			f.gw.d.Detect = cleanDet
 			pinDefsFor(t, f, "tok", sid, tc.def)
+			f.gw.d.Detect = origDet
 			f.upstreamAnswers(`{"content":[{"type":"text","text":"ok"}]}`)
 			f.up.mu.Lock()
 			f.up.sent = nil

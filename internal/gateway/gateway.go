@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -118,26 +119,42 @@ type Deps struct {
 	// UpstreamLabel is the broker's name for the tool server, used as the `server` of a signed `pins:` entry and in
 	// the audit records (THREAT_MODEL TM-25 cross-server pins). Default "upstream".
 	UpstreamLabel string
+	// MultiMCP enables strict multi-upstream zero-trust mode: server-bound signed pins are mandatory (no TOFU
+	// or empty-server wildcards), unscoped non-tool methods are denied, security state is agent-wide across
+	// routes for cross-MCP taint correlation, and audit tool records include Server attribution.
+	MultiMCP bool
+	// SharedLimits, SharedFlagged, and SharedSessions allow multiple route gateways in one broker process
+	// to enforce a single broker-wide concurrency cap, poisoned-destination registry, and session budget.
+	SharedLimits   *Limiter
+	SharedFlagged  *FlaggedSet
+	SharedSessions *SessionQuota
 	// Era returns the protocol era the broker uses for its own upstream lifecycle calls (the startup pin fetch);
 	// nil means the newest stateful version.
 	Era func() core.Era
 }
 
+const maxIssuedCursors = 1024
+
 // Gateway runs the pipeline. Safe for concurrent use.
 type Gateway struct {
-	d          Deps
-	pins       *PinSet
-	pinMu      sync.Mutex
-	pinLoading chan struct{} // closed after lazy discovery, including all pages
-	schemas    *schemaCache  // compiled input/output schemas of pinned tools (THREAT_MODEL TM-18, TM-05)
-	limits     *limiter      // tool calls in flight, globally and per agent (THREAT_MODEL TM-31)
-	flagged    flaggedSet    // destinations named in poisoned tool definitions and server instructions (all scopes)
-	sessions   *sessionTable // downstream session key -> sessionInfo, capped and idle-expiring (stateful era)
-	notifyRate *notifyBudget // upstream notifications per session, 20/s (THREAT_MODEL TM-10 S1)
-	counter    atomic.Uint64
-	inflight   sync.Map // upstream request id string -> context.CancelFunc
-	byClient   sync.Map // stream/session + client id -> upstream id string (for notifications/cancelled)
-	tracing    bool     // Deps.Tracer is set
+	d             Deps
+	pins          *PinSet
+	pinsComplete  atomic.Bool // true once a full tools/list walk has succeeded cleanly
+	pinMu         sync.Mutex
+	pinLoading    chan struct{} // closed after lazy discovery, including all pages
+	schemas       *schemaCache  // compiled input/output schemas of pinned tools (THREAT_MODEL TM-18, TM-05)
+	limits        *limiter      // tool calls in flight, globally and per agent (THREAT_MODEL TM-31)
+	flagged       *flaggedSet   // destinations named in poisoned tool definitions and server instructions (all scopes)
+	localFlagged  flaggedSet    // fallback when Gateway is constructed without New() in unit tests
+	sessions      *sessionTable // downstream session key -> sessionInfo, capped and idle-expiring (stateful era)
+	notifyRate    *notifyBudget // upstream notifications per session, 20/s (THREAT_MODEL TM-10 S1)
+	cursorMu      sync.Mutex
+	issuedCursors map[string]struct{}
+	cursorOrder   []string
+	counter       atomic.Uint64
+	inflight      sync.Map // upstream request id string -> context.CancelFunc
+	byClient      sync.Map // stream/session + client id -> upstream id string (for notifications/cancelled)
+	tracing       bool     // Deps.Tracer is set
 }
 
 type sessionInfo struct {
@@ -164,15 +181,102 @@ func New(d Deps) *Gateway {
 	if d.UpstreamLabel == "" {
 		d.UpstreamLabel = "upstream"
 	}
-	return &Gateway{d: d, pins: newPinSet(d.UpstreamLabel), schemas: newSchemaCache(), limits: newLimiter(d.MaxInflight, d.MaxInflightPerAgent),
-		sessions: newSessionTable(d.Now, d.MaxSessions, d.MaxSessionsPerPrincipal, d.SessionIdleTTL), notifyRate: newNotifyBudget(d.Now),
-		tracing: d.Tracer != nil}
+	limits := d.SharedLimits
+	if limits == nil {
+		limits = newLimiter(d.MaxInflight, d.MaxInflightPerAgent)
+	}
+	g := &Gateway{d: d, pins: newPinSet(d.UpstreamLabel), schemas: newSchemaCache(), limits: limits,
+		flagged:       d.SharedFlagged,
+		sessions:      newSessionTableWithQuota(d.Now, d.MaxSessions, d.MaxSessionsPerPrincipal, d.SessionIdleTTL, d.SharedSessions),
+		notifyRate:    newNotifyBudget(d.Now),
+		issuedCursors: make(map[string]struct{}),
+		tracing:       d.Tracer != nil}
+	if g.flagged == nil {
+		g.flagged = &g.localFlagged
+	}
+	return g
+}
+
+func (g *Gateway) flaggedDests() *flaggedSet {
+	if g.flagged != nil {
+		return g.flagged
+	}
+	return &g.localFlagged
+}
+
+func cursorKey(rc *reqCtx, cursor string) string {
+	return rc.principal.AgentID + "\x00" + streamKey(rc.in) + "\x00" + cursor
+}
+
+// recordCursor tracks an upstream-issued list pagination cursor bound to (agentID, streamKey, cursor)
+// in a bounded FIFO set (P0-7).
+func (g *Gateway) recordCursor(rc *reqCtx, c string) {
+	if c == "" || len(c) > 256 {
+		return
+	}
+	key := cursorKey(rc, c)
+	g.cursorMu.Lock()
+	defer g.cursorMu.Unlock()
+	if g.issuedCursors == nil {
+		g.issuedCursors = make(map[string]struct{})
+	}
+	if _, ok := g.issuedCursors[key]; ok {
+		return
+	}
+	if len(g.cursorOrder) >= maxIssuedCursors {
+		oldest := g.cursorOrder[0]
+		delete(g.issuedCursors, oldest)
+		copy(g.cursorOrder, g.cursorOrder[1:])
+		g.cursorOrder[len(g.cursorOrder)-1] = key
+	} else {
+		g.cursorOrder = append(g.cursorOrder, key)
+	}
+	g.issuedCursors[key] = struct{}{}
+}
+
+// hasCursor reports whether c is a currently tracked upstream-issued list cursor for rc's principal and stream (P0-7).
+func (g *Gateway) hasCursor(rc *reqCtx, c string) bool {
+	if c == "" || len(c) > 256 {
+		return false
+	}
+	key := cursorKey(rc, c)
+	g.cursorMu.Lock()
+	defer g.cursorMu.Unlock()
+	_, ok := g.issuedCursors[key]
+	return ok
 }
 
 // Ready reports whether the gateway can serve (PROXY D17): the signed policy is loaded, the audit writer is healthy
 // and the initial pin fetch has succeeded, so no agent is served a definition that was never scanned (TM-08).
 func (g *Gateway) Ready() bool {
-	return g.d.Policy.Current() != nil && (g.d.Audit == nil || g.d.Audit.Healthy()) && (!g.requirePins() || !g.pins.Empty())
+	if g.d.Policy.Current() == nil || (g.d.Audit != nil && !g.d.Audit.Healthy()) {
+		return false
+	}
+	if g.d.MultiMCP {
+		return g.pinsComplete.Load() && !g.pins.Empty()
+	}
+	return !g.requirePins() || !g.pins.Empty()
+}
+
+// pinSignal evaluates tool pin authorization, enforcing server-bound signed pins in MultiMCP mode.
+func (g *Gateway) pinSignal(t *PinnedTool, snap *policy.Snapshot) (core.SignalID, string) {
+	return t.signalFor(snap, g.d.MultiMCP)
+}
+
+// pinUsable reports whether t may be listed and called under snap.
+func (g *Gateway) pinUsable(t *PinnedTool, snap *policy.Snapshot) bool {
+	id, _ := g.pinSignal(t, snap)
+	return id == ""
+}
+
+// securityScope returns the session-store scope for cross-call security state (taint, untrusted flag, trust).
+// In MultiMCP mode security state is agent-wide across routes so confidential data read from one MCP server
+// immediately taints outbound calls to every other MCP server, while MCP protocol sessions stay route-local.
+func (g *Gateway) securityScope(p core.Principal) core.Scope {
+	if g.d.MultiMCP {
+		return core.Scope{AgentID: p.AgentID}
+	}
+	return p.Scope
 }
 
 // requirePins reports whether the signed bundle binds definitions to approved hashes: `require_signed_pins` or any
@@ -221,7 +325,7 @@ type reqCtx struct {
 	snap      *policy.Snapshot
 	agent     *policy.AgentSpec
 	decision  string
-	opID      string           // broker-generated idempotency key for non-read tool calls
+	opID      string // broker-generated idempotency key for non-read tool calls
 	start     time.Time
 	stages    core.StageTimings
 	progress  *progressRewrite // progress-token mapping of this call (TM-10 S1, TM-24 P1)
@@ -311,12 +415,24 @@ func (g *Gateway) request(ctx context.Context, rc *reqCtx, out Responder) {
 	case mcp.FullPipeline:
 		g.toolsCall(ctx, rc, out)
 	case mcp.ListFiltered:
+		if g.d.MultiMCP && rc.msg.Method != "tools/list" {
+			g.methodDenied(ctx, rc, out)
+			return
+		}
 		g.list(ctx, rc, out)
 	case mcp.Lifecycle:
 		g.lifecycle(ctx, rc, out)
 	case mcp.NonToolRead:
+		if g.d.MultiMCP {
+			g.methodDenied(ctx, rc, out)
+			return
+		}
 		g.nonToolRead(ctx, rc, out)
 	case mcp.Completion:
+		if g.d.MultiMCP {
+			g.methodDenied(ctx, rc, out)
+			return
+		}
 		g.completion(ctx, rc, out)
 	case mcp.Ping:
 		_ = out.Reply(jsonrpc.Response(rc.msg.ID, []byte(`{}`)), 200, nil)
@@ -326,9 +442,11 @@ func (g *Gateway) request(ctx context.Context, rc *reqCtx, out Responder) {
 }
 
 func (g *Gateway) methodDenied(ctx context.Context, rc *reqCtx, out Responder) {
-	if pt, ok := rc.snap.Passthrough[rc.msg.Method]; ok {
-		g.passthrough(ctx, rc, out, pt)
-		return
+	if !g.d.MultiMCP {
+		if pt, ok := rc.snap.Passthrough[rc.msg.Method]; ok {
+			g.passthrough(ctx, rc, out, pt)
+			return
+		}
 	}
 	_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "method_denied", MCPMethod: rc.msg.Method})
 	status := 200
@@ -348,10 +466,16 @@ func (g *Gateway) deleteSession(ctx context.Context, in Inbound, out Responder) 
 		return
 	}
 	p, err := g.d.Auth.Verify(ctx, in.Token, g.d.Now())
-	if err != nil || p.AgentID != si.principal.AgentID {
+	if err != nil || strings.HasPrefix(p.AgentID, "_broker_") || p.AgentID != si.principal.AgentID {
 		_ = out.Reply(nil, 403, nil)
 		return
 	}
+	release, ok := g.limits.acquire(p.AgentID)
+	if !ok {
+		_ = out.Reply(nil, 429, map[string]string{"Retry-After": "1"})
+		return
+	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, g.d.CallTimeout)
 	defer cancel()
 	_ = g.d.Upstream.CloseSession(ctx, si.principal, si.upstream)

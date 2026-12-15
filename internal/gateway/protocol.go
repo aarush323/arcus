@@ -15,6 +15,9 @@ import (
 // identify verifies the token (PROXY D7, stage 2). On failure it replies and returns false.
 func (g *Gateway) identify(ctx context.Context, rc *reqCtx, out Responder) bool {
 	p, err := g.d.Auth.Verify(ctx, rc.in.Token, g.d.Now())
+	if err == nil && strings.HasPrefix(p.AgentID, "_broker_") {
+		err = errors.New("reserved internal identity")
+	}
 	if err != nil {
 		reason := strings.TrimPrefix(err.Error(), ErrIdentity.Error()+": ")
 		_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "identity_rejected", MCPMethod: rc.msg.Method,
@@ -232,7 +235,18 @@ func (g *Gateway) notification(ctx context.Context, rc *reqCtx, out Responder) {
 			reject()
 			return
 		}
-		_ = g.d.Upstream.Notify(ctx, si.principal, si.era, si.upstream, rc.msg)
+		release, ok := g.limits.acquire(si.principal.AgentID)
+		if !ok {
+			_ = out.Reply(nil, 429, map[string]string{"Retry-After": "1"})
+			return
+		}
+		defer release()
+		nctx, cancel := context.WithTimeout(ctx, g.d.CallTimeout)
+		defer cancel()
+		// notifications/initialized carries no business parameters; drop caller-supplied params so it
+		// cannot act as an unscanned cross-route data channel.
+		cleanNotify := withParams(rc.msg, nil)
+		_ = g.d.Upstream.Notify(nctx, si.principal, si.era, si.upstream, cleanNotify)
 		_ = out.Reply(nil, 202, nil)
 	default:
 		_ = out.Reply(nil, 400, nil)

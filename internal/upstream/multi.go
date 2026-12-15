@@ -4,9 +4,9 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -42,10 +42,12 @@ type MultiConfig struct {
 	// SharedTokenPath is the broker's own upstream credential (ZT_UPSTREAM_TOKEN_PATH). Used for every agent
 	// that has no per-agent credential; kept for the shared mode so existing deployments work unchanged.
 	SharedTokenPath string
-	// TokenDir is ZT_UPSTREAM_TOKEN_DIR: per-agent credentials as <agentID>.token in that directory. A file is
-	// read once, when the agent's client is built. Missing file → the shared credential; another read error is
-	// a Send failure for that agent (fail closed), never a silent shared credential.
-	TokenDir string
+	// TokenDir is ZT_UPSTREAM_TOKEN_DIR: per-agent credentials as <agentID>.token in that directory.
+	// When ServerScopedTokens is true (multi-MCP mode), credentials are read strictly from
+	// <TokenDir>/<ServerLabel>/<agentID>.token with no cross-server shared fallback.
+	TokenDir           string
+	ServerLabel        string
+	ServerScopedTokens bool
 	// MaxResponseBytes, MaxDepth, BreakerTimeout and TLSConfig pass through to each HTTPClient.
 	MaxResponseBytes int
 	MaxDepth         int
@@ -94,6 +96,14 @@ func NewMultiClient(cfg MultiConfig) (*MultiClient, error) {
 	if log == nil {
 		log = slog.Default()
 	}
+	if cfg.ServerScopedTokens {
+		if cfg.ServerLabel == "" || strings.ContainsAny(cfg.ServerLabel, "/\\") || cfg.ServerLabel == "." || cfg.ServerLabel == ".." || strings.Contains(cfg.ServerLabel, "\x00") {
+			return nil, fmt.Errorf("upstream: invalid server label %q for server-scoped credentials", cfg.ServerLabel)
+		}
+		if cfg.SharedTokenPath != "" {
+			return nil, fmt.Errorf("upstream: shared token path is forbidden when ServerScopedTokens is enabled")
+		}
+	}
 	var shared string
 	if cfg.SharedTokenPath != "" {
 		raw, err := os.ReadFile(cfg.SharedTokenPath)
@@ -103,16 +113,50 @@ func NewMultiClient(cfg MultiConfig) (*MultiClient, error) {
 		shared = strings.TrimSpace(string(raw))
 	}
 	if cfg.TokenDir != "" {
-		if info, err := os.Stat(cfg.TokenDir); err != nil || !info.IsDir() {
-			return nil, fmt.Errorf("upstream token dir %q is not a directory", cfg.TokenDir)
+		if err := validateTokenRoot(cfg.TokenDir, cfg.ServerLabel, cfg.ServerScopedTokens); err != nil {
+			return nil, err
 		}
 	}
 	return &MultiClient{cfg: cfg, shared: shared, agents: map[string]*agentUpstream{}, now: now, log: log}, nil
 }
 
+// validateTokenRoot verifies that the token directory (and server subdirectory in Multi-MCP mode) exists,
+// is a real directory, and is not a symlink crossing a credential boundary.
+func validateTokenRoot(tokenDir, serverLabel string, serverScoped bool) error {
+	baseInfo, err := os.Lstat(tokenDir)
+	if err != nil {
+		return fmt.Errorf("upstream token dir %q: %w", tokenDir, err)
+	}
+	if baseInfo.Mode()&os.ModeSymlink != 0 || !baseInfo.IsDir() {
+		return fmt.Errorf("upstream token dir %q must be a real directory", tokenDir)
+	}
+	if !serverScoped {
+		return nil
+	}
+	baseRoot, err := os.OpenRoot(tokenDir)
+	if err != nil {
+		return fmt.Errorf("open upstream token dir %q: %w", tokenDir, err)
+	}
+	defer baseRoot.Close()
+	subInfo, err := baseRoot.Lstat(serverLabel)
+	if err != nil {
+		return fmt.Errorf("upstream server token dir %q/%q: %w", tokenDir, serverLabel, err)
+	}
+	if subInfo.Mode()&os.ModeSymlink != 0 || !subInfo.IsDir() {
+		return fmt.Errorf("upstream server token dir %q/%q must be a real directory (symlinks forbidden)", tokenDir, serverLabel)
+	}
+	return nil
+}
+
 // agentToken returns the credential for agentID: its own file when TokenDir has one, else the shared token.
+// When ServerScopedTokens is enabled (multi-MCP mode), tokens are read strictly from
+// <TokenDir>/<ServerLabel>/<agentID>.token confined via os.Root with symlink rejection and 0600 mode checks
+// on every read/rotation (no cross-server fallback).
 func (m *MultiClient) agentToken(agentID string) (string, error) {
 	if m.cfg.TokenDir == "" {
+		if m.cfg.ServerScopedTokens {
+			return "", nil // mTLS-only multi-MCP: no bearer token
+		}
 		return m.shared, nil
 	}
 	// The agent ID comes from the verified token, but it is a path component here: refuse anything that could
@@ -120,15 +164,72 @@ func (m *MultiClient) agentToken(agentID string) (string, error) {
 	if agentID == "" || strings.ContainsAny(agentID, "/\\") || agentID == "." || agentID == ".." || strings.Contains(agentID, "\x00") {
 		return "", fmt.Errorf("upstream: unusable agent id for a per-agent credential")
 	}
-	path := filepath.Join(m.cfg.TokenDir, agentID+".token")
-	raw, err := os.ReadFile(path)
+	baseInfo, err := os.Lstat(m.cfg.TokenDir)
+	if err != nil {
+		return "", fmt.Errorf("upstream: stat token dir: %w", err)
+	}
+	if baseInfo.Mode()&os.ModeSymlink != 0 || !baseInfo.IsDir() {
+		return "", fmt.Errorf("upstream: token dir must be a real directory")
+	}
+	baseRoot, err := os.OpenRoot(m.cfg.TokenDir)
+	if err != nil {
+		return "", fmt.Errorf("upstream: open token dir: %w", err)
+	}
+	defer baseRoot.Close()
+	readRoot := baseRoot
+	if m.cfg.ServerScopedTokens {
+		subInfo, err := baseRoot.Lstat(m.cfg.ServerLabel)
+		if err != nil {
+			return "", fmt.Errorf("upstream: stat server token dir %q: %w", m.cfg.ServerLabel, err)
+		}
+		if subInfo.Mode()&os.ModeSymlink != 0 || !subInfo.IsDir() {
+			return "", fmt.Errorf("upstream: server token dir %q must be a real directory", m.cfg.ServerLabel)
+		}
+		subRoot, err := baseRoot.OpenRoot(m.cfg.ServerLabel)
+		if err != nil {
+			return "", fmt.Errorf("upstream: open server token dir %q: %w", m.cfg.ServerLabel, err)
+		}
+		defer subRoot.Close()
+		readRoot = subRoot
+	}
+	name := agentID + ".token"
+	linfo, err := readRoot.Lstat(name)
 	if err != nil {
 		if os.IsNotExist(err) {
+			if m.cfg.ServerScopedTokens {
+				return "", fmt.Errorf("upstream: missing server-scoped token for %s on server %q", agentID, m.cfg.ServerLabel)
+			}
 			return m.shared, nil // no per-agent credential: the shared mode still works
 		}
+		return "", fmt.Errorf("upstream: stat %s token: %w", agentID, err)
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+		return "", fmt.Errorf("upstream: %s token must be a regular file (symlinks forbidden)", agentID)
+	}
+	f, err := readRoot.Open(name)
+	if err != nil {
+		return "", fmt.Errorf("upstream: open %s token: %w", agentID, err)
+	}
+	defer f.Close()
+	finfo, err := f.Stat()
+	if err != nil {
+		return "", fmt.Errorf("upstream: fstat %s token: %w", agentID, err)
+	}
+	if !finfo.Mode().IsRegular() {
+		return "", fmt.Errorf("upstream: %s token is not a regular file", agentID)
+	}
+	if finfo.Mode().Perm()&0o077 != 0 {
+		return "", fmt.Errorf("upstream: %s token has insecure permissions %#o (must not be group/other accessible)", agentID, finfo.Mode().Perm())
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	if err != nil {
 		return "", fmt.Errorf("upstream: read %s token: %w", agentID, err)
 	}
-	return strings.TrimSpace(string(raw)), nil
+	tok := strings.TrimSpace(string(raw))
+	if m.cfg.ServerScopedTokens && tok == "" {
+		return "", fmt.Errorf("upstream: empty server-scoped token for %s on server %q", agentID, m.cfg.ServerLabel)
+	}
+	return tok, nil
 }
 
 // clientFor returns the agent's client, building one when absent. The caller must not hold m.mu.

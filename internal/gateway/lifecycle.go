@@ -22,9 +22,20 @@ func (g *Gateway) lifecycle(ctx context.Context, rc *reqCtx, out Responder) {
 	}
 	var fwd *jsonrpc.Message
 	if rc.msg.Method == "initialize" {
-		fwd = withParams(rc.msg, rewriteTopCaps(rc.msg.Params, "capabilities"))
+		allowed, clientInfo := allowlistInitializeParams(rc.msg.Params)
+		if clientInfo != nil {
+			facts := core.ToolFacts{Tool: "initialize", Effect: core.EffectExternal, Class: core.Internal, SinkClass: "external_untrusted"}
+			v, sigs, ok := g.scanRequestPayload(ctx, rc, facts, clientInfo)
+			if !ok || v.Outcome == core.Block {
+				_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "initialize_blocked",
+					Verdict: &v, Signals: sigs})
+				g.protocolError(ctx, rc, out, jsonrpc.CodeInvalidParams, "initialize clientInfo rejected by security policy", 400)
+				return
+			}
+		}
+		fwd = withParams(rc.msg, allowed)
 	} else {
-		fwd = withParams(rc.msg, stripClientCaps(rc.msg.Params))
+		fwd = withParams(rc.msg, allowlistDiscoverParams(rc.msg.Params))
 	}
 	resp, err := g.forward(ctx, rc, fwd, nil)
 	if err != nil {
@@ -32,7 +43,7 @@ func (g *Gateway) lifecycle(ctx context.Context, rc *reqCtx, out Responder) {
 		return
 	}
 	if resp.Msg.Kind != jsonrpc.KindResult {
-		_ = out.Reply(resp.Msg, 200, nil)
+		_ = out.Reply(sanitizeUpstreamError(rc.msg.ID, resp.Msg.Error), 200, nil)
 		return
 	}
 	var res map[string]jsontext.Value
@@ -48,32 +59,46 @@ func (g *Gateway) lifecycle(ctx context.Context, rc *reqCtx, out Responder) {
 	if raw, ok := res["instructions"]; ok {
 		var instr string
 		if unmarshal(raw, &instr) == nil && instr != "" {
-			dc := detect.Context{Snap: rc.snap, Agent: rc.agent, ToolNames: g.pins.Names(), Now: g.d.Now(), AgentID: rc.principal.AgentID}
-			v := g.d.Detect.ToolDefinition(ctx, []string{instr}, "", dc)
-			withhold := v.Poisoned
-			if v.Poisoned {
-				g.flagged.add(v.Dests)
-				_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "instructions_withheld"})
-			}
-			// The text is pinned on first sight; a later change is drift, not a silent rescan, unless a signed
-			// `pins.instructions` names the new text (PROXY D10, THREAT_MODEL TM-09). Drift withholds the changed
-			// text too: it is text the operator never approved, even when it scans clean.
-			switch g.pins.PinInstructions(instr, rc.snap) {
-			case instrPinned:
-				_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "instructions_pinned",
-					Signals: []core.Signal{{ID: "integrity.instructions_pinned", Family: core.FamilyIntegrity, Score: 0, PValue: 1,
-						Rule: "pins/instructions", Note: "instructions hash " + g.pins.InstructionsHash()}}})
-			case instrDrifted:
-				withhold = true
-				_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "instructions_changed",
-					Signals: []core.Signal{{ID: "integrity.instructions_changed", Family: core.FamilyIntegrity, Score: 1, PValue: 1, Hard: true,
-						Rule: "pins/instructions", Note: "server instructions changed after they were pinned",
-						Taxonomy: []string{"OWASP-LLM01", "OWASP-ASI04"}}}})
-			case instrRepinned:
-				_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "instructions_repinned"})
-			}
-			if withhold {
+			if g.d.MultiMCP {
+				// Multi-MCP mode has no server-bound signed instruction pins yet: suppress instructions rather
+				// than allowing TOFU across untrusted upstream routes.
 				res["instructions"] = jsontext.Value(`""`)
+				_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "instructions_withheld",
+					Signals: []core.Signal{{ID: "integrity.instructions_unpinned_multimcp", Family: core.FamilyIntegrity, Score: 1, PValue: 1, Hard: true,
+						Rule: "pins/instructions", Note: "server instructions suppressed in multi-MCP mode"}}})
+			} else {
+				dc := detect.Context{Snap: rc.snap, Agent: rc.agent, ToolNames: g.pins.Names(), Now: g.d.Now(), AgentID: rc.principal.AgentID}
+				v := g.d.Detect.ToolDefinition(ctx, []string{instr}, "", dc)
+				withhold := v.Poisoned || v.MLFailed
+				if v.Poisoned {
+					g.flaggedDests().add(v.Dests)
+					_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "instructions_withheld"})
+				}
+				if v.MLFailed {
+					_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "instructions_scan_failed",
+						Signals: []core.Signal{{ID: "availability.detector_timeout", Family: core.FamilyAvailability, Score: 1, PValue: 1, Hard: true,
+							Rule: "pins/instructions", Note: "server instructions classifier scan failed"}}})
+				} else {
+					// The text is pinned on first sight ONLY when inspection completed; a later change is drift,
+					// not a silent rescan, unless a signed `pins.instructions` names the new text (PROXY D10, TM-09).
+					switch g.pins.PinInstructions(instr, rc.snap) {
+					case instrPinned:
+						_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "instructions_pinned",
+							Signals: []core.Signal{{ID: "integrity.instructions_pinned", Family: core.FamilyIntegrity, Score: 0, PValue: 1,
+								Rule: "pins/instructions", Note: "instructions hash " + g.pins.InstructionsHash()}}})
+					case instrDrifted:
+						withhold = true
+						_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "instructions_changed",
+							Signals: []core.Signal{{ID: "integrity.instructions_changed", Family: core.FamilyIntegrity, Score: 1, PValue: 1, Hard: true,
+								Rule: "pins/instructions", Note: "server instructions changed after they were pinned",
+								Taxonomy: []string{"OWASP-LLM01", "OWASP-ASI04"}}}})
+					case instrRepinned:
+						_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "instructions_repinned"})
+					}
+				}
+				if withhold {
+					res["instructions"] = jsontext.Value(`""`)
+				}
 			}
 		}
 	}
@@ -161,8 +186,9 @@ func (g *Gateway) nonToolRead(ctx context.Context, rc *reqCtx, out Responder) {
 		return
 	}
 	c := &call{rc: rc, p: callParams{Name: name, Arguments: jsontext.Value(`{}`)},
-		facts: core.ToolFacts{Tool: name, Effect: core.EffectRead, Class: class, SourceType: core.ChannelFile, TrustSource: core.Untrusted}}
-	c.dctx = detect.Context{Snap: rc.snap, Agent: rc.agent, Facts: c.facts, ToolNames: g.pins.Names(), Session: g.sessionView(rc.principal.Scope), Now: g.d.Now(), AgentID: rc.principal.AgentID}
+		facts:            core.ToolFacts{Tool: name, Effect: core.EffectRead, Class: class, SourceType: core.ChannelFile, TrustSource: core.Untrusted},
+		resolvedFailMode: policy.FailClosedBlock}
+	c.dctx = detect.Context{Snap: rc.snap, Agent: rc.agent, Facts: c.facts, ToolNames: g.pins.Names(), Session: g.sessionView(g.securityScope(rc.principal)), Now: g.d.Now(), AgentID: rc.principal.AgentID}
 	c.verdict = core.Verdict{Outcome: core.Allow}
 	// The arguments, completion values and MRTR answers of a non-tool request are request data and get the same
 	// DLP + taint + injection scan as tool arguments (PROXY D8c, THREAT_MODEL TM-15).
@@ -259,9 +285,9 @@ func (g *Gateway) passthrough(ctx context.Context, rc *reqCtx, out Responder, pt
 	}
 	outMsg := resp.Msg
 	if pt.ScanMode == policy.ScanParamsResult && resp.Msg.Kind == jsonrpc.KindResult {
-		c := &call{rc: rc, p: callParams{Name: rc.msg.Method, Arguments: jsontext.Value(`{}`)}, facts: facts}
+		c := &call{rc: rc, p: callParams{Name: rc.msg.Method, Arguments: jsontext.Value(`{}`)}, facts: facts, resolvedFailMode: policy.FailClosedBlock}
 		c.dctx = detect.Context{Snap: rc.snap, Agent: rc.agent, Facts: c.facts, ToolNames: g.pins.Names(),
-			Session: g.sessionView(rc.principal.Scope), Now: g.d.Now(), AgentID: rc.principal.AgentID}
+			Session: g.sessionView(g.securityScope(rc.principal)), Now: g.d.Now(), AgentID: rc.principal.AgentID}
 		c.verdict = core.Verdict{Outcome: core.Allow}
 		result, rv, ok := g.scanResult(ctx, c, resp.Msg.Result)
 		if err := g.completeCall(ctx, c, rv, result, core.OutcomeExecuted, upstreamIsError(resp.Msg.Result)); err != nil {
@@ -278,4 +304,71 @@ func (g *Gateway) passthrough(ctx context.Context, rc *reqCtx, out Responder, pt
 	}
 	_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "passthrough"})
 	_ = out.Reply(outMsg, 200, nil)
+}
+
+// allowlistInitializeParams reconstructs initialize params from allowlisted MCP fields only
+// (protocolVersion, stripped capabilities, and allowlisted clientInfo.{name,version}) so arbitrary
+// caller-controlled keys cannot smuggle data across routes (P0-7). It also returns the extracted
+// clientInfo object for security scanning when non-empty.
+func allowlistInitializeParams(params jsontext.Value) (jsontext.Value, jsontext.Value) {
+	var raw map[string]jsontext.Value
+	if params == nil || unmarshal(params, &raw) != nil {
+		return jsontext.Value(`{}`), nil
+	}
+	out := map[string]jsontext.Value{}
+	if v, ok := raw["protocolVersion"]; ok {
+		out["protocolVersion"] = v
+	}
+	if caps, ok := raw["capabilities"]; ok {
+		if c, err := mcp.StripCapabilities(caps); err == nil {
+			out["capabilities"] = c
+		}
+	}
+	var scannedClientInfo jsontext.Value
+	if ciRaw, ok := raw["clientInfo"]; ok && ciRaw.Kind() == '{' {
+		var ci map[string]jsontext.Value
+		if unmarshal(ciRaw, &ci) == nil {
+			allowedCI := map[string]jsontext.Value{}
+			if name, ok := ci["name"]; ok {
+				allowedCI["name"] = name
+			}
+			if ver, ok := ci["version"]; ok {
+				allowedCI["version"] = ver
+			}
+			if len(allowedCI) > 0 {
+				scannedClientInfo = marshal(allowedCI)
+				out["clientInfo"] = scannedClientInfo
+			}
+		}
+	}
+	return marshal(out), scannedClientInfo
+}
+
+// allowlistDiscoverParams reconstructs server/discover params keeping only stripped _meta.clientCapabilities.
+func allowlistDiscoverParams(params jsontext.Value) jsontext.Value {
+	var raw map[string]jsontext.Value
+	if params == nil || unmarshal(params, &raw) != nil {
+		return jsontext.Value(`{}`)
+	}
+	metaRaw, ok := raw["_meta"]
+	if !ok || metaRaw.Kind() != '{' {
+		return jsontext.Value(`{}`)
+	}
+	var meta map[string]jsontext.Value
+	if unmarshal(metaRaw, &meta) != nil {
+		return jsontext.Value(`{}`)
+	}
+	allowedMeta := map[string]jsontext.Value{}
+	if v, ok := meta[mcp.MetaProtocolVersion]; ok {
+		allowedMeta[mcp.MetaProtocolVersion] = v
+	}
+	if caps, ok := meta[mcp.MetaClientCapabilities]; ok {
+		if c, err := mcp.StripCapabilities(caps); err == nil {
+			allowedMeta[mcp.MetaClientCapabilities] = c
+		}
+	}
+	if len(allowedMeta) == 0 {
+		return jsontext.Value(`{}`)
+	}
+	return marshal(map[string]jsontext.Value{"_meta": marshal(allowedMeta)})
 }

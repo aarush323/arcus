@@ -617,6 +617,36 @@ func (p PinSet) Decide(tool, server, alias, hash string) (PinDecision, PinClaim)
 	return PinDenied, matching[0]
 }
 
+// DecideServerBound enforces strict server-scoped authorization for multi-MCP routing: only a signed pin
+// explicitly bound to `server` (never an empty-server wildcard) may approve (tool, server, alias, hash).
+func (p PinSet) DecideServerBound(tool, server, alias, hash string) (PinDecision, PinClaim) {
+	if server == "" {
+		return PinUnlisted, PinClaim{}
+	}
+	var matching []PinClaim
+	for _, c := range p.Tools {
+		if c.Tool != tool || c.Server == "" || c.Server != server {
+			continue
+		}
+		claimAlias := c.Alias
+		if claimAlias == "" {
+			claimAlias = c.Tool
+		}
+		if claimAlias == alias {
+			matching = append(matching, c)
+		}
+	}
+	switch {
+	case len(matching) == 0:
+		return PinUnlisted, PinClaim{}
+	case len(matching) > 1:
+		return PinAmbiguous, PinClaim{}
+	case matching[0].SHA256 == hash:
+		return PinApproved, matching[0]
+	}
+	return PinDenied, matching[0]
+}
+
 // Approved reports whether the bundle approves this definition (PinApproved).
 func (p PinSet) Approved(tool, server, alias, hash string) bool {
 	d, _ := p.Decide(tool, server, alias, hash)

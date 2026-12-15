@@ -12,6 +12,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
+	"time"
 
 	"github.com/aarush323/zscalerthon/internal/decide"
 	"github.com/aarush323/zscalerthon/internal/detect"
@@ -22,11 +24,15 @@ import (
 // Config locates the stack's inputs. Empty paths mean "not provided": that component runs with its built-in
 // starting values (logged), never silently with a half-read file.
 type Config struct {
-	ModelsDir    string   // pg2-22m/ and potion-base-8m/
-	ORTLibDir    string   // libonnxruntime.so
-	ArtefactsDir string   // DETECT §9 JSON artefacts
-	TablesPath   string   // decide tables.json
-	Detectors    []string // ZT_DETECTORS semantics
+	ModelsDir         string        // pg2-22m/ and potion-base-8m/
+	ORTLibDir         string        // libonnxruntime.so
+	ArtefactsDir      string        // DETECT §9 JSON artefacts
+	TablesPath        string        // decide tables.json
+	Detectors         []string      // ZT_DETECTORS semantics
+	ClassifierWorkers int           // concurrent ONNX classifier evaluations (0 -> classifier default 2)
+	ClassifierIntraOp int           // ONNX intra-op threads per evaluation (0 -> classifier default 2)
+	ClassifierBudget  time.Duration // per-response classifier timeout budget (0 -> detect default 700ms)
+	RequireClassifier bool          // fail closed when classifier is requested but ORT is unavailable
 }
 
 // Stack is the built detection and decision configuration.
@@ -39,8 +45,11 @@ type Stack struct {
 	close      func()
 }
 
-// Close releases the classifier session.
+// Close drains any in-flight detector work and releases the classifier session.
 func (s *Stack) Close() {
+	if s.Detect != nil {
+		s.Detect.Close()
+	}
 	if s.close != nil {
 		s.close()
 	}
@@ -57,9 +66,29 @@ func Build(cfg Config, log *slog.Logger) (*Stack, error) {
 
 	if wants(cfg.Detectors, "classifier") && cfg.ModelsDir != "" {
 		mDir, onnxFile, mLabel := resolveClassifierModel(cfg.ModelsDir)
-		m, err := classifier.New(classifier.Config{ModelDir: mDir, OnnxFilename: onnxFile, ORTLibDir: cfg.ORTLibDir})
+		workers, intra := cfg.ClassifierWorkers, cfg.ClassifierIntraOp
+		if workers <= 0 {
+			workers = 2
+		}
+		if intra <= 0 {
+			intra = 2
+		}
+		if cpus := runtime.NumCPU(); workers*intra > cpus {
+			log.Warn("classifier workers*intra_op exceeds host CPUs; may contend under burst load",
+				"workers", workers, "intra_op", intra, "cpus", cpus)
+		}
+		m, err := classifier.New(classifier.Config{
+			ModelDir:     mDir,
+			OnnxFilename: onnxFile,
+			ORTLibDir:    cfg.ORTLibDir,
+			Workers:      cfg.ClassifierWorkers,
+			IntraOp:      cfg.ClassifierIntraOp,
+		})
 		switch {
 		case errors.Is(err, classifier.ErrUnavailable):
+			if cfg.RequireClassifier {
+				return nil, fmt.Errorf("classifier required in strict mode: %w", err)
+			}
 			log.Warn("injection classifier unavailable in this build; running without it")
 		case err != nil:
 			return nil, fmt.Errorf("classifier: %w", err)
@@ -72,8 +101,12 @@ func Build(cfg Config, log *slog.Logger) (*Stack, error) {
 			} else {
 				st.Digests["classifier"] = mLabel // unreadable weights: the name is still better than nothing
 			}
-			log.Info("injection classifier loaded", "model", mLabel, "sha256", st.Digests["classifier"])
+			log.Info("injection classifier loaded", "model", mLabel, "workers", workers, "intra_op", intra, "sha256", st.Digests["classifier"])
 		}
+	}
+	if cfg.RequireClassifier && st.Classifier == nil {
+		st.Close()
+		return nil, errors.New("classifier required in strict mode but was not loaded (check ZT_DETECTORS, ZT_MODELS_DIR, and ORT runtime)")
 	}
 	if (wants(cfg.Detectors, "taint") || wants(cfg.Detectors, "embedding")) && cfg.ModelsDir != "" {
 		dir := filepath.Join(cfg.ModelsDir, "potion-base-8m")
@@ -108,7 +141,7 @@ func Build(cfg Config, log *slog.Logger) (*Stack, error) {
 		st.Digests[k] = v
 	}
 	opt := detect.Options{Classifier: st.Classifier, SemanticTau: arts.SemanticTau, Weights: arts.Weights,
-		Stacker: arts.Stacker, Conformal: arts.Conformal, Detectors: cfg.Detectors}
+		Stacker: arts.Stacker, Conformal: arts.Conformal, ClassifierBudget: cfg.ClassifierBudget, Detectors: cfg.Detectors}
 	if st.Embedder != nil {
 		opt.Embedder, opt.Head = st.Embedder, arts.Head
 	} else if arts.Head != nil {

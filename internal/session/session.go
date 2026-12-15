@@ -310,7 +310,8 @@ func addTaint(st *state, e core.TaintEntry) {
 		if len(st.vectors) >= MaxVectors {
 			st.vectors = st.vectors[1:] // oldest first
 		}
-		st.vectors = append(st.vectors, vec{v: v, class: e.Class})
+		// Clone incoming slice once on write so stored vectors are immutable and safe to read outside s.mu.
+		st.vectors = append(st.vectors, vec{v: slices.Clone(v), class: e.Class})
 	}
 }
 
@@ -356,15 +357,20 @@ func (x *index) CopiedFrom(fps []uint64) []core.TaintHit {
 }
 
 // NearestSemantic returns the best cosine similarity to a stored vector.
+// Copies the vector slice headers under the global mutex and performs cosine math unlocked
+// so concurrent agents do not serialize on vector similarity loops.
 func (x *index) NearestSemantic(v []float32) (float32, core.Class, bool) {
 	x.store.mu.Lock()
-	defer x.store.mu.Unlock()
 	st := x.state()
 	if st == nil || len(st.vectors) == 0 {
+		x.store.mu.Unlock()
 		return 0, core.Public, false
 	}
+	vecs := slices.Clone(st.vectors)
+	x.store.mu.Unlock()
+
 	best, cls := float32(-1), core.Public
-	for _, s := range st.vectors {
+	for _, s := range vecs {
 		if c := cosine(v, s.v); c > best {
 			best, cls = c, s.class
 		}

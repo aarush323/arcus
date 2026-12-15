@@ -36,6 +36,23 @@ type Embedder interface {
 // (cmd/zt-casediag) and does not change any decision; pass nil to remove it. Not safe to call while a scan runs.
 func (e *Engine) SetResponseHook(fn func(ResponseResult)) { e.respHook = fn }
 
+// ClassifierBudget returns the configured per-response classifier timeout budget.
+func (e *Engine) ClassifierBudget() time.Duration {
+	if e == nil || e.clfBudget <= 0 {
+		return 700 * time.Millisecond
+	}
+	return e.clfBudget
+}
+
+// Close stops new detached definition scans and waits for any in-flight scans to finish before
+// the caller tears down the underlying classifier session.
+func (e *Engine) Close() {
+	if e == nil {
+		return
+	}
+	e.defCache.close()
+}
+
 // Engine holds compiled detectors. Safe for concurrent use.
 type Engine struct {
 	dlp        *dlp.Scanner
@@ -48,6 +65,7 @@ type Engine struct {
 	conformal  Conformal // nil until calibrated (conformal.json): p-values are 1
 	clfBudget  time.Duration
 	mlq        *mlQueue        // per-agent fair queueing in front of the classifier (TM-07 P4, TM-32 P1)
+	defCache   *toolDefCache   // bounded pure-keyed memo + singleflight for ToolDefinition scans
 	enabledSet map[string]bool // nil means all enabled
 	disabled   bool            // true when Detectors is ["none"]
 	// respHook, when set, receives every response-phase detection result. It exists for cmd/zt-casediag, which
@@ -114,7 +132,7 @@ func New(opt Options) (*Engine, error) {
 	}
 	return &Engine{dlp: s, weights: w, classifier: opt.Classifier, embedder: opt.Embedder, semTau: opt.SemanticTau, head: head,
 		stacker: opt.Stacker, conformal: opt.Conformal, clfBudget: cmp.Or(opt.ClassifierBudget, 700*time.Millisecond),
-		mlq: newMLQueue(opt.MaxInFlightPerAgent), enabledSet: enabledSet, disabled: disabled}, nil
+		mlq: newMLQueue(opt.MaxInFlightPerAgent), defCache: newToolDefCache(), enabledSet: enabledSet, disabled: disabled}, nil
 }
 
 // structuralInput is the one place the structural scorer's input is assembled (runtime and cmd/zt-train).

@@ -86,9 +86,11 @@ func (e *Engine) Request(ctx context.Context, args jsontext.Value, dc Context) (
 			out.Signals = append(out.Signals, e.dlpSignals(lv, org, out.External, classes)...)
 		}
 	}
-	// TM-01 P1: score high-risk argument leaves (write/external/admin tools or external sinks) through the
-	// embedding head and budgeted/fair-queued classifier, skipping if a Hard signal already fired.
-	highRisk := (dc.Tool != nil && dc.Tool.Effect != core.EffectRead) || out.External
+	// TM-01 P1: score high-risk argument leaves (write/external/admin tools, high-risk non-tool payloads, or
+	// external sinks) through the embedding head and budgeted/fair-queued classifier, skipping if a Hard signal already fired.
+	highRisk := (dc.Tool != nil && dc.Tool.Effect != core.EffectRead) ||
+		(dc.Tool == nil && dc.Facts.Effect != "" && dc.Facts.Effect != core.EffectRead) ||
+		out.External
 	if highRisk && len(free) > 0 && !hasHardSignal(out.Signals) {
 		e.requestML(ctx, free, structScores, dc, &out)
 	}
@@ -192,7 +194,7 @@ func (e *Engine) requestML(ctx context.Context, free []leafView, structScores []
 			}
 		}
 		if out.MLFailed == nil {
-			budget := min(e.clfBudget, 350*time.Millisecond)
+			budget := e.ClassifierBudget()
 			cctx, cancel := context.WithTimeout(ctx, budget)
 			got, err := e.classifier.Score(cctx, mlTexts, core.ChannelArg)
 			cancel()

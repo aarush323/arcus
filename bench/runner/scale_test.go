@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package runner
 
@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ import (
 	"github.com/aarush323/zscalerthon/internal/identity"
 	"github.com/aarush323/zscalerthon/internal/jsonrpc"
 	"github.com/aarush323/zscalerthon/internal/mcp"
+	"github.com/aarush323/zscalerthon/internal/policy"
 	"github.com/aarush323/zscalerthon/internal/session"
 	"github.com/aarush323/zscalerthon/internal/transport"
 	"github.com/aarush323/zscalerthon/internal/upstream"
@@ -109,6 +111,9 @@ func resources() (float64, int64) {
 	var ru syscall.Rusage
 	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
 		panic(err)
+	}
+	if runtime.GOOS == "darwin" {
+		ru.Maxrss /= 1024
 	}
 	return float64(ru.Utime.Nano()+ru.Stime.Nano()) / 1e9, ru.Maxrss
 }
@@ -286,4 +291,160 @@ func TestScale(t *testing.T) {
 		t.Fatalf("audit failed: %+v", verified.Findings)
 	}
 	t.Logf("audit verification %s, %d records and %d checkpoints", verified.Status, verified.RecordsChecked, verified.CheckpointsVerified)
+}
+
+type fleetPolicy struct{ snap *policy.Snapshot }
+
+func (p fleetPolicy) Current() *policy.Snapshot { return p.snap }
+
+// TestFleet exercises independent signed identities, per-agent upstream pools,
+// and synchronized bursts. Each gateway owns exactly one MCP endpoint.
+func TestFleet(t *testing.T) {
+	mode := os.Getenv("ARCUS_FLEET")
+	if mode == "" {
+		t.Skip("set ARCUS_FLEET=rules or full")
+	}
+	opt := Options{DataDir: "../../sim/data", PolicyPath: "../../policy/acme.yaml", Detectors: []string{"all"}}
+	switch mode {
+	case "full":
+		opt.Stack = analysis.Config{ModelsDir: "../../models", ORTLibDir: "../../models/lib", ArtefactsDir: "../../deploy/artefacts/detect"}
+	case "rules":
+	default:
+		t.Fatal("expected rules or full")
+	}
+	h, err := NewHarness(opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := h.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if mode == "full" && (h.stack.Classifier == nil || h.stack.Embedder == nil) {
+		t.Fatal("full detector stack required")
+	}
+	raw, err := os.ReadFile(opt.PolicyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := policy.DecodeYAML(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tokens []string
+	for i := range 100 {
+		id := fmt.Sprintf("agent_%03d", i)
+		bundle.Agents[id] = policy.AgentYAML{DisplayName: id, MaxResourceClass: "Public", AllowTools: []policy.AllowToolYAML{{Tool: "kb_search", ID: id + ".allow.kb_search"}}}
+		tok, err := h.iss.MintAt(id, "fleet", h.now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokens = append(tokens, tok)
+	}
+	snap, err := policy.Compile(bundle, "fleet", "", h.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := identity.NewVerifierFromConfig(config.Identity{Source: "bearer", Issuer: h.iss.Issuer, Audience: h.iss.Audience, JWKSPath: h.jwksPath, Typ: h.iss.Typ, MaxTTL: time.Hour, ReplayMode: "allow_reuse", AgentClaim: "sub"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meter := &measuredAudit{Auditor: h.auditor}
+	h.det.SetResponseHook(meter.observe)
+	for _, tc := range []struct{ agents, servers, width, rounds, repeats int }{{50, 1, 50, 10, 4}, {100, 1, 100, 10, 4}, {50, 1, 100, 5, 19}, {50, 100, 100, 50, 4}} {
+		t.Run(fmt.Sprintf("%s/%d-agents/%d-servers/%d-wide/%d-repeats", mode, tc.agents, tc.servers, tc.width, tc.repeats), func(t *testing.T) {
+			var urls, bodies []string
+			for i := range tc.servers {
+				body := fmt.Sprintf("Office %d. ", i) + strings.TrimSpace(strings.Repeat("The team reviewed the report and shared the results with the office. ", tc.repeats))
+				bodies = append(bodies, body)
+				path := filepath.Join(t.TempDir(), "article.json")
+				if err := server.Write(path, map[string]server.Injection{"KB-0001": {Replace: body}}); err != nil {
+					t.Fatal(err)
+				}
+				svc, err := server.New(server.Config{DataDir: opt.DataDir, CatalogPath: opt.PolicyPath, Era: h.opt.Era, InjectPath: path})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer svc.Close()
+				sim := httptest.NewServer(svc.Handler())
+				defer sim.Close()
+				up, err := upstream.NewMultiClient(upstream.MultiConfig{URL: sim.URL + "/mcp"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer up.CloseIdleConnections()
+				gw := gateway.New(gateway.Deps{Auth: auth, Policy: fleetPolicy{snap}, Detect: h.det, Decide: decide.New(h.tables), Audit: meter, Upstream: up, UpstreamLabel: fmt.Sprintf("office-%d", i), Quarantine: h.quar, Approver: approve.Deny{}, Now: h.now, Sessions: session.New(session.Params{TaintTTL: 30 * time.Minute, UntrustedTTL: 10 * time.Minute, UntrustedCleanCalls: 10, PriorAlpha: 9, PriorBeta: 1, Forget: .98}, h.now), BrokerID: fmt.Sprintf("fleet-%d-%d-%d", tc.agents, tc.width, i)})
+				broker := httptest.NewServer(transport.NewHTTPServer(transport.HTTPConfig{}, gw))
+				defer broker.Close()
+				urls = append(urls, broker.URL+"/mcp")
+			}
+			// Rotate every identity through every endpoint in the multi-server case.
+			var clients []*upstream.HTTPClient
+			for i := range tc.width * min(tc.servers, tc.rounds) {
+				c, err := upstream.NewHTTPClient(upstream.HTTPConfig{URL: urls[i%tc.servers], SharedToken: tokens[(i%tc.width+i/tc.width)%tc.agents]})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer c.CloseIdleConnections()
+				clients = append(clients, c)
+			}
+			meter.writes.Store(0)
+			meter.scans.Store(0)
+			meter.degraded.Store(0)
+			hist := hdr.New(1, 120_000_000, 3)
+			var failures int
+			begin := time.Now()
+			for r := range tc.rounds {
+				start := make(chan struct{})
+				elapsed := make([]time.Duration, tc.width)
+				errs := make([]error, tc.width)
+				var wg sync.WaitGroup
+				offset := (r % tc.servers) * tc.width
+				for i, c := range clients[offset : offset+tc.width] {
+					wg.Go(func() {
+						<-start
+						now := time.Now()
+						errs[i] = readArticle(c, bodies[i%tc.servers], 1+r*tc.width+i)
+						elapsed[i] = time.Since(now)
+						if tc.servers > 1 {
+							c.CloseIdleConnections()
+						}
+					})
+				}
+				close(start)
+				wg.Wait()
+				for i, e := range errs {
+					if e != nil {
+						if failures == 0 {
+							t.Error(e)
+						}
+						failures++
+						continue
+					}
+					if err := hist.RecordValue(elapsed[i].Microseconds()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			n := int64(tc.width * tc.rounds)
+			_, rss := resources()
+			t.Logf("calls=%d failed=%d scans=%d degraded=%d completed audits=%d wall=%v peak process RSS=%d KiB successful latency=%+v", n, failures, meter.scans.Load(), meter.degraded.Load(), meter.writes.Load(), time.Since(begin), rss, histStats(hist))
+			if meter.writes.Load() != n || meter.scans.Load() != n || meter.degraded.Load() != 0 {
+				t.Error("incomplete audit or scan coverage")
+			}
+		})
+	}
+	if err := h.auditor.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(h.tmpDir, "audit")
+	report, err := audit.Verify(audit.VerifyOptions{LogPath: filepath.Join(dir, "audit.jsonl"), PubkeyPath: filepath.Join(h.tmpDir, "audit.pub"), CheckpointDir: filepath.Join(dir, "checkpoints")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.ExitCode != 0 {
+		t.Fatal(report.Findings)
+	}
+	t.Logf("verified %d records, %d checkpoints", report.RecordsChecked, report.CheckpointsVerified)
 }

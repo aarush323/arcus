@@ -73,6 +73,7 @@ type PrincipalRef struct {
 // ToolRef describes the targeted tool without storing raw arguments (AUDIT D1).
 type ToolRef struct {
 	Name          string            `json:"name"`
+	Server        string            `json:"server,omitempty"`
 	DefHash       string            `json:"def_hash"`
 	Effect        string            `json:"effect"`
 	ResourceClass string            `json:"resource_class"`
@@ -167,6 +168,7 @@ type Record struct {
 	SpanID            string            `json:"span_id"`
 	PrevHash          *Hash             `json:"prev_hash"`
 	Principal         PrincipalRef      `json:"principal"`
+	Server            string            `json:"server,omitempty"`
 	MCPMethod         string            `json:"mcp_method"`
 	Tool              *ToolRef          `json:"tool"`
 	Policy            PolicyRef         `json:"policy"`
@@ -279,6 +281,7 @@ func BuildRecord(
 	if in.Tool != nil {
 		toolRef = &ToolRef{
 			Name:          in.Tool.Name,
+			Server:        in.Tool.Server,
 			DefHash:       in.Tool.DefHash,
 			Effect:        string(in.Tool.Effect),
 			ResourceClass: in.Tool.Class.String(),
@@ -342,6 +345,7 @@ func BuildRecord(
 			TokenKID:  in.Principal.KeyID,
 			SessionID: in.Principal.Scope.Key,
 		},
+		Server:    in.Server,
 		MCPMethod: in.MCPMethod,
 		Tool:      toolRef,
 		Policy: PolicyRef{

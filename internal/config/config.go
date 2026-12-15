@@ -11,20 +11,26 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
 
+const maxUpstreams = 100
+
+var reUpstreamLabel = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+
 // Proxy holds PROXY D16 settings.
 type Proxy struct {
-	Downstream         string // http | stdio
-	ListenAddr         string
-	AllowedOrigins     []string
-	AllowedHosts       []string // empty: Host not checked
-	UpstreamURL        string
-	UpstreamCmd        []string // JSON argv
-	UpstreamEnvPass    []string
+	Downstream           string // http | stdio
+	ListenAddr           string
+	AllowedOrigins       []string
+	AllowedHosts         []string // empty: Host not checked
+	UpstreamURL          string
+	Upstreams            map[string]string // ZT_UPSTREAMS: multi-MCP label -> https://host:port/mcp (routed at /mcp/{label})
+	UpstreamCmd          []string          // JSON argv
+	UpstreamEnvPass      []string
 	UpstreamTokenPath    string
 	UpstreamTokenDir     string // ZT_UPSTREAM_TOKEN_DIR: per-agent upstream credentials <agentID>.token (TM-21 S2)
 	UpstreamCAPath       string // ZT_UPSTREAM_CA_PATH: CA bundle for verifying HTTPS/mTLS upstream
@@ -84,31 +90,34 @@ type Policy struct {
 
 // Audit holds AUDIT D10 settings.
 type Audit struct {
-	Path                string
-	KeyPath             string
-	PubkeyPath          string
-	CheckpointDir       string
-	CheckpointRecords   int
-	CheckpointInterval  time.Duration
-	FlushRecords        int
-	FlushWait           time.Duration
-	RotateBytes         int64
+	Path                 string
+	KeyPath              string
+	PubkeyPath           string
+	CheckpointDir        string
+	CheckpointRecords    int
+	CheckpointInterval   time.Duration
+	FlushRecords         int
+	FlushWait            time.Duration
+	RotateBytes          int64
 	AnchorDir            string
 	WitnessSock          string
 	WitnessPubkeyPath    string
 	WitnessAnchorReadDir string
 	Format               string // native | sandbox
-	IncludeRedactedArgs bool
+	IncludeRedactedArgs  bool
 }
 
 // Detect holds DETECT §10 settings.
 type Detect struct {
-	Detectors        []string // "all" or a list of families
-	ModelsDir        string
-	ORTLibDir        string // directory containing libonnxruntime.so
-	ArtefactsDir     string
-	DecideTablesPath string
-	Purify           bool // ZT_PURIFY: sentence-level purification of quarantined fields (DETECT §5.5, TRACKER F5)
+	Detectors         []string // "all" or a list of families
+	ModelsDir         string
+	ORTLibDir         string // directory containing libonnxruntime.so
+	ArtefactsDir      string
+	DecideTablesPath  string
+	Purify            bool          // ZT_PURIFY: sentence-level purification of quarantined fields (DETECT §5.5, TRACKER F5)
+	ClassifierWorkers int           // ZT_CLASSIFIER_WORKERS: concurrent ONNX classifier calls (default 2)
+	ClassifierIntraOp int           // ZT_CLASSIFIER_INTRA_OP: ONNX intra-op threads per worker (default 2)
+	ClassifierBudget  time.Duration // ZT_CLASSIFIER_BUDGET: per-response classifier timeout budget (default 700ms)
 }
 
 // Telemetry holds the tracing settings (PROXY D16, D17). They use the standard OpenTelemetry variable names so a
@@ -150,6 +159,7 @@ func Load(get Lookup) (*Config, error) {
 	p.AllowedOrigins = r.list("ZT_ALLOWED_ORIGINS")
 	p.AllowedHosts = r.list("ZT_ALLOWED_HOSTS")
 	p.UpstreamURL = r.str("ZT_UPSTREAM_URL", "")
+	p.Upstreams = r.upstreams("ZT_UPSTREAMS")
 	p.UpstreamCmd = r.argv("ZT_UPSTREAM_CMD")
 	p.UpstreamEnvPass = r.list("ZT_UPSTREAM_ENV_PASSTHROUGH")
 	p.UpstreamTokenPath = r.str("ZT_UPSTREAM_TOKEN_PATH", "")
@@ -256,6 +266,9 @@ func Load(get Lookup) (*Config, error) {
 	d.ArtefactsDir = r.str("ZT_DETECT_ARTEFACTS_DIR", "/opt/zt/artefacts/detect")
 	d.DecideTablesPath = r.str("ZT_DECIDE_TABLES_PATH", "/opt/zt/artefacts/decide/tables.json")
 	d.Purify = r.boolean("ZT_PURIFY", false)
+	d.ClassifierWorkers = int(r.int64("ZT_CLASSIFIER_WORKERS", 2))
+	d.ClassifierIntraOp = int(r.int64("ZT_CLASSIFIER_INTRA_OP", 2))
+	d.ClassifierBudget = r.dur("ZT_CLASSIFIER_BUDGET", 700*time.Millisecond)
 
 	r.telemetry(&c.Telemetry)
 
@@ -369,14 +382,74 @@ func (r *reader) boolean(key string, def bool) bool {
 	return b
 }
 
+func (r *reader) upstreams(key string) map[string]string {
+	v, ok := r.raw(key)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]string)
+	for _, pair := range strings.Split(v, ",") {
+		pair = strings.TrimSpace(pair)
+		if pair == "" {
+			continue
+		}
+		label, rawURL, found := strings.Cut(pair, "=")
+		label = strings.TrimSpace(label)
+		rawURL = strings.TrimSpace(rawURL)
+		if !found || !reUpstreamLabel.MatchString(label) {
+			r.errs = append(r.errs, fmt.Errorf("%s has invalid server label %q (must match ^[a-z0-9][a-z0-9_-]{0,31}$)", key, label))
+			continue
+		}
+		if _, dup := out[label]; dup {
+			r.errs = append(r.errs, fmt.Errorf("%s contains duplicate server label %q", key, label))
+			continue
+		}
+		u, err := url.Parse(rawURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Fragment != "" {
+			r.errs = append(r.errs, fmt.Errorf("%s[%s] must be a valid http/https URL without userinfo or fragment", key, label))
+			continue
+		}
+		out[label] = rawURL
+	}
+	if len(out) == 0 {
+		r.errs = append(r.errs, fmt.Errorf("%s must define at least one label=url entry", key))
+		return nil
+	}
+	if len(out) > maxUpstreams {
+		r.errs = append(r.errs, fmt.Errorf("%s supports at most %d upstreams, got %d", key, maxUpstreams, len(out)))
+	}
+	return out
+}
+
 // check validates relationships between settings.
 func (r *reader) check(c *Config) {
 	p := c.Proxy
+	upModes := 0
+	if p.UpstreamURL != "" {
+		upModes++
+	}
+	if len(p.UpstreamCmd) > 0 {
+		upModes++
+	}
+	if len(p.Upstreams) > 0 {
+		upModes++
+	}
 	switch {
-	case p.UpstreamURL == "" && len(p.UpstreamCmd) == 0:
-		r.errs = append(r.errs, errors.New("exactly one of ZT_UPSTREAM_URL or ZT_UPSTREAM_CMD is required"))
-	case p.UpstreamURL != "" && len(p.UpstreamCmd) > 0:
-		r.errs = append(r.errs, errors.New("set only one of ZT_UPSTREAM_URL and ZT_UPSTREAM_CMD"))
+	case upModes == 0:
+		r.errs = append(r.errs, errors.New("exactly one of ZT_UPSTREAM_URL, ZT_UPSTREAM_CMD, or ZT_UPSTREAMS is required"))
+	case upModes > 1:
+		r.errs = append(r.errs, errors.New("set only one of ZT_UPSTREAM_URL, ZT_UPSTREAM_CMD, and ZT_UPSTREAMS"))
+	}
+	if len(p.Upstreams) > 0 {
+		if p.Downstream != "http" {
+			r.errs = append(r.errs, errors.New("ZT_UPSTREAMS requires ZT_DOWNSTREAM=http"))
+		}
+		if p.UpstreamTokenPath != "" {
+			r.errs = append(r.errs, errors.New("ZT_UPSTREAM_TOKEN_PATH cannot be shared across ZT_UPSTREAMS; use mTLS or per-server ZT_UPSTREAM_TOKEN_DIR/<label>/<agentID>.token"))
+		}
+		if c.Policy.AllowUnsigned {
+			r.errs = append(r.errs, errors.New("ZT_UPSTREAMS requires signed policy bundles (ZT_POLICY_ALLOW_UNSIGNED=true is forbidden)"))
+		}
 	}
 	for key, u := range map[string]string{"ZT_UPSTREAM_URL": p.UpstreamURL, "ZT_APPROVER_URL": p.ApproverURL} {
 		if u != "" && !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
@@ -410,6 +483,21 @@ func (r *reader) check(c *Config) {
 	if p.SessionIdleTTL <= 0 || p.SessionIdleTTL > 24*time.Hour {
 		r.errs = append(r.errs, errors.New("ZT_SESSION_IDLE_TTL must be between 1ns and 24h"))
 	}
+	if c.Detect.ClassifierWorkers < 1 || c.Detect.ClassifierWorkers > 64 {
+		r.errs = append(r.errs, errors.New("ZT_CLASSIFIER_WORKERS must be between 1 and 64"))
+	}
+	if c.Detect.ClassifierIntraOp < 1 || c.Detect.ClassifierIntraOp > 64 {
+		r.errs = append(r.errs, errors.New("ZT_CLASSIFIER_INTRA_OP must be between 1 and 64"))
+	}
+	if c.Detect.ClassifierBudget < 100*time.Millisecond || c.Detect.ClassifierBudget > 5*time.Second {
+		r.errs = append(r.errs, errors.New("ZT_CLASSIFIER_BUDGET must be between 100ms and 5s"))
+	} else {
+		scanBudget := max(time.Second, c.Detect.ClassifierBudget+300*time.Millisecond)
+		reserve := max(1500*time.Millisecond, scanBudget+500*time.Millisecond)
+		if p.CallTimeout > 0 && p.CallTimeout <= reserve {
+			r.errs = append(r.errs, fmt.Errorf("ZT_CALL_TIMEOUT (%s) must exceed derived post-upstream reserve (%s)", p.CallTimeout, reserve))
+		}
+	}
 	if p.StrictMode {
 		r.checkStrict(c)
 	}
@@ -427,6 +515,9 @@ func (r *reader) checkStrict(c *Config) {
 			break
 		}
 	}
+	if !detectorFamilyEnabled(c.Detect.Detectors, "classifier") {
+		r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires the classifier family in ZT_DETECTORS"))
+	}
 	if p.Downstream == "http" {
 		if p.TLSCertPath == "" || p.TLSKeyPath == "" {
 			r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires ZT_TLS_CERT_PATH and ZT_TLS_KEY_PATH for HTTP downstream"))
@@ -438,6 +529,16 @@ func (r *reader) checkStrict(c *Config) {
 	if p.UpstreamURL != "" && !strings.HasPrefix(p.UpstreamURL, "https://") {
 		r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires https:// ZT_UPSTREAM_URL"))
 	}
+	if len(p.Upstreams) > 0 {
+		for label, rawURL := range p.Upstreams {
+			if !strings.HasPrefix(rawURL, "https://") {
+				r.errs = append(r.errs, fmt.Errorf("ZT_STRICT_MODE requires https:// for ZT_UPSTREAMS[%s]", label))
+			}
+		}
+		if p.UpstreamCAPath == "" || p.UpstreamCertPath == "" || p.UpstreamKeyPath == "" {
+			r.errs = append(r.errs, errors.New("ZT_STRICT_MODE with ZT_UPSTREAMS requires upstream mTLS (ZT_UPSTREAM_CA_PATH, ZT_UPSTREAM_CERT_PATH, ZT_UPSTREAM_KEY_PATH)"))
+		}
+	}
 	if p.Approver == "sandbox" {
 		if !strings.HasPrefix(p.ApproverURL, "https://") {
 			r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires https:// ZT_APPROVER_URL"))
@@ -448,6 +549,9 @@ func (r *reader) checkStrict(c *Config) {
 	}
 	if c.Audit.WitnessSock == "" || c.Audit.WitnessPubkeyPath == "" {
 		r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires ZT_AUDIT_WITNESS_SOCK and ZT_AUDIT_WITNESS_PUBKEY_PATH"))
+	}
+	if c.Audit.WitnessAnchorReadDir == "" {
+		r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires ZT_AUDIT_WITNESS_ANCHOR_READ_DIR for witness recovery reconciliation"))
 	}
 	if c.Identity.ReplayMode == "allow_reuse" {
 		if p.Downstream == "http" {
@@ -572,4 +676,19 @@ func dirOf(path string) string {
 		return path[:i]
 	}
 	return "."
+}
+
+func detectorFamilyEnabled(detectors []string, family string) bool {
+	if len(detectors) == 0 {
+		return true
+	}
+	for _, d := range detectors {
+		if strings.EqualFold(d, "none") {
+			return false
+		}
+		if strings.EqualFold(d, "all") || strings.EqualFold(d, family) {
+			return true
+		}
+	}
+	return false
 }

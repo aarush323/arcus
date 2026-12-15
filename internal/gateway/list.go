@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aarush323/zscalerthon/internal/core"
 	"github.com/aarush323/zscalerthon/internal/detect"
@@ -28,33 +29,112 @@ type toolDef struct {
 	Name string `json:"name"`
 }
 
+type filterToolsStats struct {
+	validArray     bool
+	malformed      bool
+	scanIncomplete bool
+	validCount     uint64
+	auditErr       error
+}
+
+type observedTool struct {
+	name           string
+	def            jsontext.Value
+	poisoned       bool
+	scanIncomplete bool
+	icons          []string
+}
+
+// allowlistListParams reconstructs list params from allowlisted MCP fields only (cursor string if present,
+// plus stripped _meta carrying protocolVersion and clientCapabilities) so arbitrary caller-controlled keys
+// cannot smuggle data across routes (P0-7).
+func allowlistListParams(params jsontext.Value) (jsontext.Value, string, bool) {
+	if len(params) == 0 || params.Kind() == 'n' {
+		return jsontext.Value(`{}`), "", true
+	}
+	if params.Kind() != '{' {
+		return nil, "", false
+	}
+	var raw map[string]jsontext.Value
+	if unmarshal(params, &raw) != nil {
+		return nil, "", false
+	}
+	out := map[string]jsontext.Value{}
+	var cursor string
+	if cRaw, ok := raw["cursor"]; ok && len(cRaw) > 0 && cRaw.Kind() != 'n' {
+		if unmarshal(cRaw, &cursor) != nil {
+			return nil, "", false
+		}
+		if cursor != "" {
+			out["cursor"] = marshal(cursor)
+		}
+	}
+	if metaRaw, ok := raw["_meta"]; ok && metaRaw.Kind() == '{' {
+		var meta map[string]jsontext.Value
+		if unmarshal(metaRaw, &meta) == nil {
+			allowedMeta := map[string]jsontext.Value{}
+			if v, ok := meta[mcp.MetaProtocolVersion]; ok {
+				var s string
+				if unmarshal(v, &s) == nil {
+					if _, err := mcp.EraOf(s); err == nil {
+						allowedMeta[mcp.MetaProtocolVersion] = marshal(s)
+					}
+				}
+			}
+			if caps, ok := meta[mcp.MetaClientCapabilities]; ok {
+				if c, err := mcp.StripCapabilities(caps); err == nil {
+					allowedMeta[mcp.MetaClientCapabilities] = c
+				}
+			}
+			if len(allowedMeta) > 0 {
+				out["_meta"] = marshal(allowedMeta)
+			}
+		}
+	}
+	return marshal(out), cursor, true
+}
+
 // list handles tools/list, resources/list, resources/templates/list and prompts/list (PROXY D10, D8c).
 func (g *Gateway) list(ctx context.Context, rc *reqCtx, out Responder) {
 	if rc.agent == nil {
 		g.unknownAgent(ctx, rc, out)
 		return
 	}
-	fwd := rc.msg
-	if rc.era.Stateless {
-		fwd = withParams(rc.msg, stripClientCaps(rc.msg.Params))
+	allowedParams, cursor, ok := allowlistListParams(rc.msg.Params)
+	if !ok {
+		g.protocolError(ctx, rc, out, jsonrpc.CodeInvalidParams, "invalid list params", 400)
+		return
 	}
+	if cursor != "" && (len(cursor) > 256 || !g.hasCursor(rc, cursor)) {
+		g.protocolError(ctx, rc, out, jsonrpc.CodeInvalidParams, "invalid or unissued cursor", 400)
+		return
+	}
+	fwd := withParams(rc.msg, allowedParams)
 	resp, err := g.forward(ctx, rc, fwd, nil)
 	if err != nil {
+		_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "list_upstream_unavailable"})
 		_ = out.Reply(jsonrpc.ErrorResponse(rc.msg.ID, jsonrpc.NewError(jsonrpc.CodeInternalError, "upstream unavailable")), 502, nil)
 		return
 	}
 	if resp.Msg.Kind != jsonrpc.KindResult {
-		_ = out.Reply(resp.Msg, 200, nil)
+		_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "list_upstream_error"})
+		_ = out.Reply(sanitizeUpstreamError(rc.msg.ID, resp.Msg.Error), 200, nil)
 		return
 	}
 	var res map[string]jsontext.Value
 	if err := unmarshal(resp.Msg.Result, &res); err != nil {
+		_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "list_malformed_result"})
 		_ = out.Reply(jsonrpc.ErrorResponse(rc.msg.ID, jsonrpc.NewError(jsonrpc.CodeInternalError, "malformed upstream result")), 502, nil)
 		return
 	}
 	switch rc.msg.Method {
 	case "tools/list":
-		res["tools"] = g.filterTools(ctx, rc, res["tools"])
+		filtered, stats := g.filterTools(ctx, rc, res["tools"])
+		if stats.auditErr != nil {
+			_ = out.Reply(jsonrpc.ErrorResponse(rc.msg.ID, jsonrpc.NewError(jsonrpc.CodeInternalError, "audit unavailable")), 503, map[string]string{"Retry-After": "1"})
+			return
+		}
+		res["tools"] = filtered
 	case "resources/list":
 		res["resources"] = g.filterScannedItems(ctx, rc, res["resources"], "resource", func(it map[string]jsontext.Value) bool {
 			return uriAllowed(itemString(it, "uri"), rc.agent.AllowResources)
@@ -73,85 +153,166 @@ func (g *Gateway) list(ctx context.Context, rc *reqCtx, out Responder) {
 		res["ttlMs"] = jsontext.Value(`30000`)
 	}
 	clean, _, _ := jsonrpc.StripReservedMeta(marshal(res), jsonrpc.ReservedMetaPrefix)
-	_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: strings.ReplaceAll(rc.msg.Method, "/", "_")})
+	if err := g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: strings.ReplaceAll(rc.msg.Method, "/", "_")}); err != nil {
+		_ = out.Reply(jsonrpc.ErrorResponse(rc.msg.ID, jsonrpc.NewError(jsonrpc.CodeInternalError, "audit unavailable")), 503, map[string]string{"Retry-After": "1"})
+		return
+	}
+	if rawNext, hasNext := res["nextCursor"]; hasNext && len(rawNext) > 0 && rawNext.Kind() != 'n' {
+		var nextCursor string
+		if unmarshal(rawNext, &nextCursor) == nil && nextCursor != "" {
+			g.recordCursor(rc, nextCursor)
+		}
+	}
 	_ = out.Reply(jsonrpc.Response(rc.msg.ID, clean), 200, nil)
 }
 
 // filterTools pins every definition and returns the agent's usable tools. The scan covers the description, the
 // title and every text inside `inputSchema`/`outputSchema` (property descriptions and names, enums, $comment), and
 // the icon rule of PROXY D10 (THREAT_MODEL TM-08).
-func (g *Gateway) filterTools(ctx context.Context, rc *reqCtx, raw jsontext.Value) jsontext.Value {
+func (g *Gateway) filterTools(ctx context.Context, rc *reqCtx, raw jsontext.Value) (jsontext.Value, filterToolsStats) {
+	return g.filterToolsPage(ctx, rc, raw, nil, nil)
+}
+
+func (g *Gateway) filterToolsPage(ctx context.Context, rc *reqCtx, raw jsontext.Value, seenAliases map[string]int, seenFirst map[string]observedTool) (jsontext.Value, filterToolsStats) {
 	var tools []jsontext.Value
-	if err := unmarshal(raw, &tools); err != nil {
-		return jsontext.Value(`[]`)
+	if len(raw) == 0 || raw.Kind() != '[' || unmarshal(raw, &tools) != nil {
+		return jsontext.Value(`[]`), filterToolsStats{validArray: false, malformed: true, scanIncomplete: true}
 	}
-	allowed := rc.agent.AllowedToolNames()
+	stats := filterToolsStats{validArray: true}
+	var allowed []string
+	if rc.agent != nil {
+		allowed = rc.agent.AllowedToolNames()
+	}
 	kept := []jsontext.Value{}
 	defs := make([]toolDef, len(tools))
 	names := map[string]bool{}
 	for i, t := range tools {
-		if unmarshal(t, &defs[i]) == nil && defs[i].Name != "" {
-			names[strings.ToLower(defs[i].Name)] = true
+		if t.Kind() != '{' || unmarshal(t, &defs[i]) != nil || defs[i].Name == "" {
+			stats.malformed = true
+			stats.scanIncomplete = true
+			continue
 		}
+		names[strings.ToLower(defs[i].Name)] = true
+		stats.validCount++
 	}
+	toolNamesHash := detect.HashToolNames(names)
 	dc := detect.Context{Snap: rc.snap, Agent: rc.agent, ToolNames: names, Now: g.d.Now(), AgentID: rc.principal.AgentID}
 	server := g.pins.Server()
-	seen := map[string]bool{}
+	// Pre-count broker-facing aliases so duplicate entries in one list (or across pages during fetchPins)
+	// withhold EVERY colliding entry (including the first one) rather than letting the first survive.
+	aliases := make([]string, len(tools))
+	aliasCounts := make(map[string]int, len(tools))
+	for i := range tools {
+		d := defs[i]
+		if d.Name == "" {
+			continue
+		}
+		alias := ""
+		if rc.snap != nil {
+			alias = rc.snap.Pins.AliasOf(d.Name, server)
+		}
+		if alias == "" {
+			alias = d.Name
+		}
+		aliases[i] = alias
+		aliasCounts[alias]++
+		if seenAliases != nil {
+			seenAliases[alias]++
+		}
+	}
 	for i, t := range tools {
+		if ctx.Err() != nil {
+			stats.scanIncomplete = true
+			break
+		}
 		d := defs[i]
 		if d.Name == "" {
 			continue
 		}
 		def := marshalCanonical(t)
-		verdict := g.d.Detect.ToolDefinition(ctx, pin.DefinitionTexts(def), d.Name, dc)
+		defHash := pin.MustHash(def)
+		texts, truncated := pin.DefinitionTextsChecked(def)
+		verdict := g.d.Detect.ToolDefinitionCachedWithKey(ctx, defHash, toolNamesHash, texts, d.Name, dc, truncated)
 		if verdict.Poisoned {
-			g.flagged.add(verdict.Dests)
+			g.flaggedDests().add(verdict.Dests)
 		}
+		scanIncomplete := verdict.MLFailed || truncated
+		stats.scanIncomplete = stats.scanIncomplete || scanIncomplete
 		icons := pin.IconViolations(def)
-		alias := ""
-		if rc.snap != nil {
-			alias = rc.snap.Pins.AliasOf(d.Name, server)
-		}
-		p, event := g.pins.Observe(server, d.Name, alias, def, verdict.Poisoned, icons, rc.snap)
-		// Two entries in one list with the same name shadow each other: neither name may resolve.
-		if seen[p.Alias] {
-			p.Collision = true
-			if event != pinRepinned {
-				event = pinCollided
+		alias := aliases[i]
+		pageDup := aliasCounts[alias] > 1 || (seenAliases != nil && seenAliases[alias] > 1)
+		if seenFirst != nil {
+			if first, exists := seenFirst[alias]; !exists {
+				seenFirst[alias] = observedTool{name: d.Name, def: def, poisoned: verdict.Poisoned, scanIncomplete: scanIncomplete, icons: icons}
+			} else if pageDup && first.name != d.Name {
+				// Mark the earlier distinct upstream tool sharing this alias across pages as collided too.
+				_, _ = g.pins.ObserveDetailed(server, first.name, alias, first.def, first.poisoned, first.scanIncomplete, true, first.icons, rc.snap)
 			}
 		}
-		seen[p.Alias] = true
+		p, event := g.pins.ObserveDetailed(server, d.Name, alias, def, verdict.Poisoned, scanIncomplete, pageDup, icons, rc.snap)
 		switch event {
 		case pinCollided:
-			_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "tool_name_collision",
-				Tool: &core.AuditTool{Name: p.Alias, DefHash: p.Hash},
+			if err := g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "tool_name_collision",
+				Tool: &core.AuditTool{Name: p.Alias, Server: server, DefHash: p.Hash},
 				Signals: []core.Signal{{ID: "integrity.pin_ambiguous", Family: core.FamilyIntegrity, Score: 1, PValue: 1, Hard: true,
-					Rule: "pins/collision", Note: "two upstreams publish this tool name and no signed alias resolves them"}}})
+					Rule: "pins/collision", Note: "two upstreams publish this tool name and no signed alias resolves them"}}}); err != nil {
+				stats.auditErr = err
+				return jsontext.Value(`[]`), stats
+			}
 		case pinRugPull:
-			_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "tool_definition_changed",
-				Tool: &core.AuditTool{Name: p.Name, DefHash: p.candidateHash},
+			if err := g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "tool_definition_changed",
+				Tool: &core.AuditTool{Name: p.Name, Server: server, DefHash: p.candidateHash},
 				Signals: []core.Signal{{ID: "integrity.tool_changed", Family: core.FamilyIntegrity, Score: 1, PValue: 1, Hard: true,
-					Rule: "pins/" + p.Hash, Note: "definition changed and no signed pin names the new hash"}}})
+					Rule: "pins/" + p.Hash, Note: "definition changed and no signed pin names the new hash"}}}); err != nil {
+				stats.auditErr = err
+				return jsontext.Value(`[]`), stats
+			}
 		case pinRepinned:
-			_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "tool_repinned",
-				Tool: &core.AuditTool{Name: p.Name, DefHash: p.Hash}})
+			if err := g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "tool_repinned",
+				Tool: &core.AuditTool{Name: p.Name, Server: server, DefHash: p.Hash}}); err != nil {
+				stats.auditErr = err
+				return jsontext.Value(`[]`), stats
+			}
 		}
 		if p.Poisoned && event != pinRepinned {
-			_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "tool_poisoned", Tool: &core.AuditTool{Name: p.Name},
+			if err := g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "tool_poisoned", Tool: &core.AuditTool{Name: p.Name, Server: server},
 				Signals: []core.Signal{{ID: "integrity.tool_poisoned", Family: core.FamilyIntegrity, Score: 1, PValue: 1, Hard: true,
-					Rule: "detect/tooldef", Note: strings.Join(verdict.Reasons, "; "), Taxonomy: []string{"OWASP-LLM01", "OWASP-ASI04"}}}})
+					Rule: "detect/tooldef", Note: strings.Join(verdict.Reasons, "; "), Taxonomy: []string{"OWASP-LLM01", "OWASP-ASI04"}}}}); err != nil {
+				stats.auditErr = err
+				return jsontext.Value(`[]`), stats
+			}
+		}
+		if scanIncomplete {
+			evType := "tool_definition_scan_failed"
+			sigID := core.SignalID("availability.tool_scan_incomplete")
+			note := "tool definition classifier scan did not complete"
+			if truncated {
+				evType = "tool_definition_truncated"
+				sigID = "availability.scan_truncated"
+				note = "tool definition exceeded extraction bounds"
+			}
+			if err := g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: evType,
+				Tool: &core.AuditTool{Name: p.Name, Server: server, DefHash: p.Hash},
+				Signals: []core.Signal{{ID: sigID, Family: core.FamilyAvailability, Score: 1, PValue: 1, Hard: true,
+					Rule: "detect/tooldef", Note: note}}}); err != nil {
+				stats.auditErr = err
+				return jsontext.Value(`[]`), stats
+			}
 		}
 		if len(p.Icons) > 0 {
-			_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "tool_icons_invalid",
-				Tool: &core.AuditTool{Name: p.Name, DefHash: p.Hash},
+			if err := g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "tool_icons_invalid",
+				Tool: &core.AuditTool{Name: p.Name, Server: server, DefHash: p.Hash},
 				Signals: []core.Signal{{ID: "integrity.icons_invalid", Family: core.FamilyIntegrity, Score: 1, PValue: 1, Hard: true,
-					Rule: "pins/icons", Note: strings.Join(p.Icons, "; "), Taxonomy: []string{"OWASP-LLM01"}}}})
+					Rule: "pins/icons", Note: strings.Join(p.Icons, "; "), Taxonomy: []string{"OWASP-LLM01"}}}}); err != nil {
+				stats.auditErr = err
+				return jsontext.Value(`[]`), stats
+			}
 		}
-		if p.Usable(rc.snap) && slices.Contains(allowed, p.Alias) {
+		if g.pinUsable(p, rc.snap) && slices.Contains(allowed, p.Alias) {
 			kept = append(kept, publishAs(t, p.Alias))
 		}
 	}
-	return marshal(kept)
+	return marshal(kept), stats
 }
 
 // publishAs returns the definition as the agent sees it: a per-server pin exposes the tool under its broker alias,
@@ -191,7 +352,7 @@ func (g *Gateway) ensurePins(ctx context.Context, rc *reqCtx) bool {
 			return false
 		}
 	}
-	if !g.pins.Empty() || g.requirePins() {
+	if !g.pins.Empty() || g.requirePins() || g.d.MultiMCP {
 		g.pinMu.Unlock()
 		return true
 	}
@@ -203,19 +364,28 @@ func (g *Gateway) ensurePins(ctx context.Context, rc *reqCtx) bool {
 		g.pinLoading = nil
 		g.pinMu.Unlock()
 	}()
-	g.fetchPins(ctx, rc)
+	_, _ = g.fetchPins(ctx, rc)
 	return ctx.Err() == nil
 }
 
 // fetchPins pins the whole tool list: every page at startup and on every policy reload, so no definition reaches an
-// agent before it is scanned and pinned (PROXY D10, THREAT_MODEL TM-08). A failed page walk leaves what was pinned
-// in place; the tools it did not reach simply stay unpinned and unusable.
+// agent before it is scanned and pinned (PROXY D10, THREAT_MODEL TM-08). Returns (total definitions seen, complete).
+// A failed page walk leaves what was pinned in place and marks complete=false so MultiMCP readiness never flips
+// true on a partial discovery.
 //
 //nolint:revive // keep the parameter list explicit: ctx is the caller's upstream budget, rc carries era and agent
-func (g *Gateway) fetchPins(ctx context.Context, rc *reqCtx) uint64 {
+func (g *Gateway) fetchPins(ctx context.Context, rc *reqCtx) (uint64, bool) {
 	var total uint64
 	cursor := ""
+	seenCursors := map[string]struct{}{}
+	seenPageAliases := map[string]int{}
+	seenFirst := map[string]observedTool{}
+	complete := true
 	for page := 0; page < maxListPages; page++ {
+		if ctx.Err() != nil {
+			complete = false
+			break
+		}
 		params := jsontext.Value(`{}`)
 		if cursor != "" {
 			params = marshal(map[string]string{"cursor": cursor})
@@ -231,29 +401,106 @@ func (g *Gateway) fetchPins(ctx context.Context, rc *reqCtx) uint64 {
 		sub.msg = m
 		resp, err := g.forward(ctx, &sub, m, nil)
 		if err != nil || resp.Msg.Kind != jsonrpc.KindResult {
+			complete = false
 			break
 		}
 		var res map[string]jsontext.Value
 		if unmarshal(resp.Msg.Result, &res) != nil {
+			complete = false
 			break
 		}
-		var defs []jsontext.Value
-		if unmarshal(res["tools"], &defs) == nil {
-			total += uint64(len(defs))
+		_, stats := g.filterToolsPage(ctx, &sub, res["tools"], seenPageAliases, seenFirst)
+		if !stats.validArray || stats.malformed || stats.auditErr != nil || stats.scanIncomplete || ctx.Err() != nil {
+			complete = false
+			break
 		}
-		g.filterTools(ctx, &sub, res["tools"])
+		total += stats.validCount
+		rawNext, hasNext := res["nextCursor"]
+		if !hasNext || len(rawNext) == 0 || rawNext.Kind() == 'n' {
+			break
+		}
 		var next string
-		if unmarshal(res["nextCursor"], &next) != nil || next == "" || next == cursor {
+		if unmarshal(rawNext, &next) != nil {
+			complete = false
 			break
 		}
+		if next == "" {
+			break
+		}
+		if next == cursor {
+			complete = false
+			break
+		}
+		if _, seen := seenCursors[next]; seen {
+			complete = false
+			break
+		}
+		if page == maxListPages-1 {
+			complete = false
+			break
+		}
+		seenCursors[next] = struct{}{}
 		cursor = next
 	}
-	return total
+	if complete && total > 0 && ctx.Err() == nil {
+		g.pinsComplete.Store(true)
+	}
+	return total, complete
+}
+
+func (g *Gateway) pinStartupEra(ctx context.Context, rc *reqCtx) (uint64, bool, error) {
+	if !rc.era.Stateless {
+		initParams := marshal(map[string]any{
+			"protocolVersion": rc.era.Version,
+			"capabilities":    map[string]any{},
+			"clientInfo":      map[string]string{"name": "arcus-broker", "version": "1"},
+		})
+		initMsg := &jsonrpc.Message{
+			Kind:   jsonrpc.KindRequest,
+			ID:     jsonrpc.StringID("pins-init"),
+			Method: "initialize",
+			Params: initParams,
+		}
+		initRC := *rc
+		initRC.msg = initMsg
+		resp, err := g.forward(ctx, &initRC, initMsg, nil)
+		if err != nil || resp.Msg.Kind != jsonrpc.KindResult {
+			return 0, false, fmt.Errorf("upstream initialize failed under protocol version %s", rc.era.Version)
+		}
+		if resp.SessionID != "" {
+			defer func() {
+				closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				_ = g.d.Upstream.CloseSession(closeCtx, rc.principal, resp.SessionID)
+			}()
+		}
+		var initRes struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		if err := unmarshal(resp.Msg.Result, &initRes); err != nil {
+			return 0, false, fmt.Errorf("upstream initialize returned malformed result under protocol version %s", rc.era.Version)
+		}
+		negEra, err := mcp.EraOf(initRes.ProtocolVersion)
+		if err != nil || negEra.Stateless {
+			return 0, false, fmt.Errorf("upstream negotiated unsupported protocol version %q", initRes.ProtocolVersion)
+		}
+		rc.era = negEra
+		if resp.SessionID != "" {
+			rc.session = &sessionInfo{principal: rc.principal, era: negEra, upstream: resp.SessionID}
+		}
+		if err := g.d.Upstream.Notify(ctx, rc.principal, negEra, resp.SessionID, &jsonrpc.Message{
+			Kind:   jsonrpc.KindNotification,
+			Method: "notifications/initialized",
+		}); err != nil {
+			return 0, false, fmt.Errorf("upstream notifications/initialized failed under protocol version %s: %w", negEra.Version, err)
+		}
+	}
+	n, complete := g.fetchPins(ctx, rc)
+	return n, complete, nil
 }
 
 // PinStartup pins every definition before the broker turns ready (PROXY D10, THREAT_MODEL TM-08). The fetch runs on
-// the broker's own behalf: identity is the configured upstream credential, never an agent's token, and the records
-// it writes are broker events with no principal.
+// the broker's own behalf using the reserved "_broker_discovery" principal label for upstream credential lookup.
 //
 // No agent has negotiated an era yet, so the broker probes the upstream from the newest supported version down. A
 // refused version simply moves to the next one; the version that answers is the one the pins were read under.
@@ -262,14 +509,22 @@ func (g *Gateway) PinStartup(ctx context.Context) error {
 	if snap == nil {
 		return errors.New("policy not loaded")
 	}
-	eras := []core.Era{{Version: mcp.V20260728, Stateless: true}, {Version: mcp.V20251125}}
+	eras := []core.Era{
+		{Version: mcp.V20260728, Stateless: true},
+		{Version: mcp.V20251125},
+		{Version: mcp.V20250618},
+		{Version: mcp.V20250326},
+	}
 	if g.d.Era != nil {
 		eras = []core.Era{g.d.Era()}
 	}
 	var lastErr error
 	for _, era := range eras {
-		rc := &reqCtx{msg: &jsonrpc.Message{Kind: jsonrpc.KindRequest, ID: jsonrpc.IntID(1), Method: "tools/list"},
-			era: era, snap: snap, start: g.d.Now(), span: noSpan}
+		rc := &reqCtx{
+			msg:       &jsonrpc.Message{Kind: jsonrpc.KindRequest, ID: jsonrpc.IntID(1), Method: "tools/list"},
+			principal: core.Principal{AgentID: "_broker_discovery"},
+			era:       era, snap: snap, start: g.d.Now(), span: noSpan,
+		}
 		if len(snap.Agents) > 0 {
 			names := make([]string, 0, len(snap.Agents))
 			for id := range snap.Agents {
@@ -278,10 +533,16 @@ func (g *Gateway) PinStartup(ctx context.Context) error {
 			slices.Sort(names)
 			rc.agent = snap.Agents[names[0]]
 		}
-		if n := g.fetchPins(ctx, rc); n > 0 {
+		n, complete, initErr := g.pinStartupEra(ctx, rc)
+		if initErr != nil {
+			lastErr = initErr
+		} else if n > 0 && complete {
 			return nil
+		} else if n > 0 && !complete {
+			lastErr = fmt.Errorf("upstream pin walk was incomplete under protocol version %s", era.Version)
+		} else {
+			lastErr = fmt.Errorf("upstream answered no tool definition under protocol version %s", era.Version)
 		}
-		lastErr = fmt.Errorf("upstream answered no tool definition under protocol version %s", era.Version)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -291,11 +552,14 @@ func (g *Gateway) PinStartup(ctx context.Context) error {
 
 // reapprove re-evaluates pinned definitions against the captured snapshot, so a signed `pins:` reload approves a
 // changed definition without a restart (THOROUGH: TM-25) and audits each re-approval.
-func (g *Gateway) reapprove(ctx context.Context, rc *reqCtx) {
+func (g *Gateway) reapprove(ctx context.Context, rc *reqCtx) error {
 	for _, p := range g.pins.Reinspect(rc.snap) {
-		_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "tool_repinned",
-			Tool: &core.AuditTool{Name: p.Name, DefHash: p.Hash}})
+		if err := g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "tool_repinned",
+			Tool: &core.AuditTool{Name: p.Name, DefHash: p.Hash}}); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // filterScannedItems filters a resources/list, resources/templates/list or prompts/list page, dropping items whose
@@ -340,7 +604,7 @@ func (g *Gateway) filterScannedItems(ctx context.Context, rc *reqCtx, raw jsonte
 		if len(texts) > 0 {
 			verdict := g.d.Detect.ToolDefinition(ctx, texts, name, dc)
 			if verdict.Poisoned {
-				g.flagged.add(verdict.Dests)
+				g.flaggedDests().add(verdict.Dests)
 				_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: kind + "_poisoned",
 					Tool: &core.AuditTool{Name: name},
 					Signals: []core.Signal{{ID: "integrity.tool_poisoned", Family: core.FamilyIntegrity, Score: 1, PValue: 1, Hard: true,

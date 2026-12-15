@@ -16,9 +16,9 @@ import (
 )
 
 // tailer follows the audit log strictly read-only. It replays archived
-// segments at startup and re-reads them when the active file is rotated by
-// rename, so a new audit.jsonl is picked up without any cooperation from the
-// broker. Incomplete final lines are held until they are newline-terminated.
+// segments at startup and tracks completed segments plus a high-water sequence
+// number so rotation never re-reads completed archives or double-emits seen
+// records. Incomplete final lines are held until they are newline-terminated.
 type tailer struct {
 	path    string
 	dir     string
@@ -26,20 +26,21 @@ type tailer struct {
 	onReset func() // called when the active file is replaced or truncated
 	period  time.Duration
 
-	active    *os.FileInfo
-	offset    int64
-	pending   []byte
-	seenNames map[string]bool
+	active            *os.FileInfo
+	offset            int64
+	pending           []byte
+	highWaterSeq      int64
+	completedSegments map[string]bool
 }
 
 func newTailer(path string, onLine func([]byte), onReset func()) *tailer {
 	return &tailer{
-		path:      path,
-		dir:       filepath.Dir(path),
-		onLine:    onLine,
-		onReset:   onReset,
-		period:    100 * time.Millisecond,
-		seenNames: make(map[string]bool),
+		path:              path,
+		dir:               filepath.Dir(path),
+		onLine:            onLine,
+		onReset:           onReset,
+		period:            100 * time.Millisecond,
+		completedSegments: make(map[string]bool),
 	}
 }
 
@@ -65,20 +66,43 @@ func (t *tailer) Run(ctx context.Context) error {
 	}
 }
 
-// replayAll reads every audit segment in the directory from the beginning.
-// The store de-duplicates by seq, so replay after a rotation is harmless.
+// replayAll reads unread archived audit segments and the active segment.
+// Archived segments already read through EOF are skipped via completedSegments,
+// and emitLine enforces highWaterSeq so rotation never replays old records.
 func (t *tailer) replayAll() error {
 	paths, err := auditSegments(t.dir)
 	if err != nil {
 		return err
 	}
+	activeClean := filepath.Clean(t.path)
+	var activePath string
+	t.offset = 0
+	t.pending = nil
 	for _, p := range paths {
-		if err := t.readLine(p, 0); err != nil {
+		if filepath.Clean(p) == activeClean {
+			activePath = p
+			continue
+		}
+		base := filepath.Base(p)
+		if t.completedSegments[base] {
+			continue
+		}
+		t.pending = nil
+		if err := t.readLine(p, 0, true); err != nil {
+			return err
+		}
+		t.completedSegments[base] = true
+	}
+	// Read the active segment last so t.offset and t.pending track only t.path.
+	t.offset = 0
+	t.pending = nil
+	if activePath != "" {
+		if err := t.readLine(activePath, 0, true); err != nil {
 			return err
 		}
 	}
-	// readLine already recorded the offset of an incomplete last line for the
-	// active file; keep it so the rest of that line can be emitted later.
+	// readLine already recorded the exact read offset and any incomplete trailing line
+	// for the active segment; reset if the active file is not present.
 	if info, err := os.Stat(t.path); err == nil {
 		t.active = &info
 	} else {
@@ -115,12 +139,16 @@ func (t *tailer) poll() error {
 	if info.Size() == t.offset {
 		return nil
 	}
-	return t.readLine(t.path, t.offset)
+	return t.readLine(t.path, t.offset, false)
 }
 
-// readLine reads bytes at offset and emits every complete (newline-terminated)
-// line, updating the offset to the start of the last incomplete line.
-func (t *tailer) readLine(path string, offset int64) error {
+const tailChunkBytes = 4 << 20
+
+// readLine reads all available bytes from offset in bounded chunks (supporting full 64 MiB
+// segments without truncation), emits every complete newline-terminated line, and advances
+// t.offset strictly by bytes read from disk while retaining only an incomplete trailing line.
+// When dedupe is true (startup/resync/rotation replay), records with seq <= highWaterSeq are suppressed.
+func (t *tailer) readLine(path string, offset int64, dedupe bool) error {
 	f, err := os.Open(path) // read-only: the dashboard never writes to the log
 	if err != nil {
 		return err
@@ -129,30 +157,68 @@ func (t *tailer) readLine(path string, offset int64) error {
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return err
 	}
-	data, err := io.ReadAll(io.LimitReader(f, 16<<20))
-	if err != nil {
-		return err
-	}
-	buf := make([]byte, 0, len(t.pending)+len(data))
-	buf = append(buf, t.pending...)
-	buf = append(buf, data...)
+	chunk := make([]byte, tailChunkBytes)
+	curOffset := offset
+	for {
+		n, rerr := f.Read(chunk)
+		if n > 0 {
+			curOffset += int64(n)
+			buf := make([]byte, 0, len(t.pending)+n)
+			buf = append(buf, t.pending...)
+			buf = append(buf, chunk[:n]...)
 
-	lastNL := bytes.LastIndexByte(buf, '\n')
-	if lastNL < 0 {
-		t.pending = buf
-		t.offset = offset
-		return nil
-	}
-	for _, line := range bytes.Split(buf[:lastNL], []byte{'\n'}) {
-		if len(line) == 0 {
-			continue
+			lastNL := bytes.LastIndexByte(buf, '\n')
+			if lastNL < 0 {
+				if len(buf) > audit.MaxRecordBytes {
+					// Bound memory on a corrupted line with no newline.
+					t.pending = nil
+				} else {
+					t.pending = buf
+				}
+			} else {
+				for _, line := range bytes.Split(buf[:lastNL], []byte{'\n'}) {
+					if len(line) == 0 {
+						continue
+					}
+					t.emitLine(line, dedupe)
+				}
+				rem := buf[lastNL+1:]
+				if len(rem) > audit.MaxRecordBytes {
+					t.pending = nil
+				} else if len(rem) > 0 {
+					t.pending = append([]byte(nil), rem...)
+				} else {
+					t.pending = nil
+				}
+			}
 		}
-		t.onLine(line)
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			t.offset = curOffset
+			return rerr
+		}
 	}
-	remaining := append([]byte(nil), buf[lastNL+1:]...)
-	t.pending = remaining
-	t.offset = offset + int64(lastNL+1)
+	t.offset = curOffset
 	return nil
+}
+
+// emitLine advances highWaterSeq on emission and, during replay/resync (dedupe=true),
+// suppresses any parsed record whose sequence number was already emitted.
+func (t *tailer) emitLine(line []byte, dedupe bool) {
+	var rec struct {
+		Seq int64 `json:"seq"`
+	}
+	if json.Unmarshal(line, &rec) == nil && rec.Seq > 0 {
+		if dedupe && rec.Seq <= t.highWaterSeq {
+			return
+		}
+		if rec.Seq > t.highWaterSeq {
+			t.highWaterSeq = rec.Seq
+		}
+	}
+	t.onLine(line)
 }
 
 // auditSegments lists rotated segments first and the active segment last.

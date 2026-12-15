@@ -126,14 +126,19 @@ func NewBroker(cfg BrokerConfig) (*Broker, error) {
 	if log == nil {
 		log = slog.Default()
 	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = 64
+	tr.MaxIdleConns = 128
 	return &Broker{
 		cfg: cfg,
 		http: &http.Client{
 			Timeout:       cfg.CallTimeout,
+			Transport:     tr,
 			CheckRedirect: noRedirect,
 		},
 		apHTTP: &http.Client{
 			Timeout:       55 * time.Second,
+			Transport:     tr.Clone(),
 			CheckRedirect: noRedirect,
 		},
 		log: log,

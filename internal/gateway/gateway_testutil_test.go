@@ -228,7 +228,7 @@ func newFixture(t *testing.T, tokens map[string]string) *fixture {
 		d: Deps{Auth: f.auth, Policy: &testPolicyStore{snap: testSnapshot(t)}, Audit: f.audit, Upstream: f.up, Sessions: newTestSessions(),
 			Detect: det, Decide: decide.New(decide.DefaultTables()), Now: nowFn, BrokerID: "test", CallTimeout: 5 * time.Second,
 			Log: slog.New(slog.DiscardHandler), Metrics: nopObserver{}},
-		pins: newPinSet("acme"), schemas: newSchemaCache(), limits: newLimiter(16, 4),
+		pins: newPinSet("acme"), schemas: newSchemaCache(), limits: newLimiter(16, 4), flagged: NewFlaggedSet(),
 		sessions: newSessionTable(nowFn, 0, 0, 0), notifyRate: newNotifyBudget(nowFn),
 	}
 	f.gw, f.pins = g, g.pins
