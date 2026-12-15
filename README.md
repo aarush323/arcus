@@ -19,7 +19,7 @@
 **Secure enterprise AI agents without trusting the model to police itself.** Arcus is a single static Go + CGo ONNX gateway that sits inline between AI agents and Model Context Protocol (MCP) tool servers, inspecting every call in both directions through two independent gates — stopping indirect prompt injection, data exfiltration, privilege escalation, and tool supply-chain rug pulls in milliseconds on CPU-only infrastructure.
 
 > [!TIP]
-> **Quick links:** [Demo Video](#demo) · [How It Works](#how-it-works) · [Benchmarks](#benchmarks) · [Bonus Capabilities](#bonus-capabilities) · [Quickstart](#quickstart) · [Submission Package](submission/README.md)
+> **Quick links:** [Demo Video](#demo) · [Live AWS Scale Demo](#aws-live-demo) · [How It Works](#how-it-works) · [Benchmarks](#benchmarks) · [Bonus Capabilities](#bonus-capabilities) · [Quickstart](#quickstart) · [Submission Package](submission/README.md)
 
 <br>
 
@@ -59,6 +59,47 @@ Every call receives one of four explicit verdicts — **`ALLOW`**, **`ALLOW_WITH
 > **Watch the full walkthrough (5 min 40 s · 1080p):** [`submission/demo/arcus-demo.mp4`](submission/demo/arcus-demo.mp4) · Captions: [`submission/demo/arcus-demo.srt`](submission/demo/arcus-demo.srt)
 >
 > Covers the Problem → Two-Gate Architecture → Live enforcement of all four outcomes (`Allow`, `Allow With Monitoring`, `Step-Up Validation`, `Block` + `HTTP 401`) → Go + CGo ONNX architecture decisions → Bronze & 270-run benchmarks → Tool schema pinning & atomic hot reload → Tamper-evident audit chain → Real-Time SOC Console & Closed-Loop Adaptive Trust.
+
+<br>
+
+<a id="aws-live-demo"></a>
+
+### Live AWS Multi-MCP Scale Demo (20 Parallel AI Agents + 50-Agent Fleet)
+
+Deployed live on AWS EC2 (`c7i.2xlarge`, `ap-southeast-2`) with Caddy Let's Encrypt HTTPS, strict mTLS + RFC 8705 `cnf`-bound JWTs across two upstream MCP servers (`/mcp/core` and `/mcp/hr`), and the live-session SOC console (`0 → N` real-time SSE view without mutating the audit chain). See [`deploy/AWS_DEPLOYMENT.md`](deploy/AWS_DEPLOYMENT.md) for the exact AWS playbook.
+
+<p align="center">
+  <a href="assets/aws-live/arcus-aws-live-demo.mp4">
+    <img src="assets/aws-live/live-20-plus-50-overview.png" width="100%" alt="Live AWS SOC Console after 20 parallel Gemini 4 Hydrogen agents and a 50-agent concurrent fleet: 135 calls decided, 74 blocked, 16 poisoned payloads contained, 94 threat signals across 6 families.">
+  </a>
+</p>
+
+> **Watch the trimmed live AWS capture (67 s · 30 fps H.264):** [`assets/aws-live/arcus-aws-live-demo.mp4`](assets/aws-live/arcus-aws-live-demo.mp4)
+>
+> Starts from a clean live-session `0` baseline → streams **20 parallel autonomous AI agents** (`finance`, `hr`, `customer_support`, `cloud_ops`, `security_investigator`, and unauthenticated red-team probes) plus a **50-agent concurrent multi-role burst** (`100` live mTLS calls in `4.63 s`, `0` errors, `0` HTTP 429s) → finishes with a full 6-tab SOC walkthrough and `zt-verify check` proof (`171 / 171` hash-chained records · `28` Ed25519 witness checkpoints verified).
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="assets/aws-live/live-session-zero.png"><img src="assets/aws-live/live-session-zero.png" alt="Live session baseline at 0 calls with intact audit chain"></a><br>
+      <sub><b>1. Clean Live-Session Baseline (<code>0</code> calls)</b> — real-time session window starting from head <code>#32</code> with the underlying chain untouched.</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="assets/aws-live/hydrogen-20-agents.png"><img src="assets/aws-live/hydrogen-20-agents.png" alt="20 parallel autonomous Gemini 4 Hydrogen agents executing live against the AWS Arcus broker"></a><br>
+      <sub><b>2. 20 Parallel Live AI Agents</b> — benign ops, wire-fraud, cross-MCP HR→Mail exfil, indirect prompt injection, cloud IAM/firewall attacks, and red-team mTLS/JWT probes running concurrently.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="assets/aws-live/live-threats-heatmap.png"><img src="assets/aws-live/live-threats-heatmap.png" alt="Live 6-family by 5-agent threat heatmap"></a><br>
+      <sub><b>3. 6-Family × 5-Agent Threat Heatmap</b> — <code>94</code> threat signals detected live across prompt injection, data exfiltration, tool integrity, privilege escalation, and policy boundaries.</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="assets/aws-live/live-audit-chain.png"><img src="assets/aws-live/live-audit-chain.png" alt="Tamper-evident hash chain verified to record 171 with 28 signed witness checkpoints"></a><br>
+      <sub><b>4. Continuous Cryptographic Audit Chain</b> — <code>171 / 171</code> records and <code>28</code> Ed25519 witness checkpoints verified live and offline via <code>zt-verify check</code>.</sub>
+    </td>
+  </tr>
+</table>
 
 <br>
 

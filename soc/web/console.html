@@ -289,7 +289,7 @@ button.pill { cursor: pointer; justify-self: start; } button.pill:hover { color:
       <div class="top">
         <div><h1 id="h1o">Overview</h1>
           <p>Live from the broker's signed audit log.</p></div>
-        <div class="chips"><span class="chip"><span class="dot ok live"></span>stream <b>live</b></span><span class="chip">head <b id="cHead">—</b></span><span class="chip">records <b id="cRec">—</b></span></div>
+        <div class="chips"><button type="button" class="chip" id="btnLiveSess" style="cursor:pointer;border:1px solid rgba(52,211,153,.35);background:rgba(52,211,153,.10);color:#d1fae5;font-weight:600">▶ Start live session</button><button type="button" class="chip" id="btnFullHist" style="display:none;cursor:pointer;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.06);color:#e2e8f0">Show full history</button><span class="chip"><span class="dot ok live"></span>stream <b id="cStream">live</b></span><span class="chip">head <b id="cHead">—</b></span><span class="chip">records <b id="cRec">—</b></span></div>
       </div>
       <div class="kpis">
         <div class="glass kpi" style="--c:var(--steel)"><div class="k"><i></i>Calls decided</div><div class="v" id="kDec">—</div><div class="d" id="kDecD">—</div><svg id="spDec" viewBox="0 0 200 34" preserveAspectRatio="none" aria-hidden="true"></svg></div>
@@ -522,11 +522,18 @@ button.pill { cursor: pointer; justify-self: start; } button.pill:hover { color:
   /* ---------- KPIs ---------- */
   function renderKpis(s) {
     var c = calls(), t = tally(c), n = c.length, ev = feedNow.length - n;
-    $("kDec").textContent = n.toLocaleString(); $("kDecD").textContent = "latest " + feedNow.length + " records · " + ev + " protocol events";
+    $("kDec").textContent = n.toLocaleString();
+    $("kDecD").textContent = liveSessionFrom !== null
+      ? ("live session from #" + liveSessionFrom + " · " + ev + " protocol events")
+      : ("latest " + feedNow.length + " records · " + ev + " protocol events");
     clear($("kBlk")); $("kBlk").appendChild(document.createTextNode(t.block.toLocaleString())); $("kBlk").appendChild(el("small", "", n ? ((100 * t.block) / n).toFixed(0) + "%" : ""));
     $("kGr").textContent = (t.stepup + t.monitor).toLocaleString(); $("kGrD").textContent = t.stepup + " step-up · " + t.monitor + " monitored";
     $("kPo").textContent = feedNow.filter(poisoned).length.toLocaleString();
-    $("kSig").textContent = c.filter(function (e) { return e.top_signal; }).length.toLocaleString(); $("kSigD").textContent = ((s.threat_map || {}).families || []).length + " threat families";
+    var sigCalls = c.filter(function (e) { return e.top_signal; });
+    var famCount = liveSessionFrom !== null
+      ? Object.keys(sigCalls.reduce(function (acc, e) { acc[fam(e)] = 1; return acc; }, {})).length
+      : ((s.threat_map || {}).families || []).length;
+    $("kSig").textContent = sigCalls.length.toLocaleString(); $("kSigD").textContent = famCount + " threat families";
     var i = s.integrity || {}, ok = i.status === "OK", unk = !i.status || i.status === "UNVERIFIED";
     $("kCh").textContent = ok ? "Intact" : unk ? "…" : "Broken"; $("kChD").textContent = ok ? "verified to #" + (i.verified_seq || 0) + " · " + (i.checkpoints_verified || 0) + " checkpoints" : unk ? "first verification running" : "see audit trail";
     spark($("spDec"), series(c, 30, function () { return 1; }), css("--steel"));
@@ -535,7 +542,9 @@ button.pill { cursor: pointer; justify-self: start; } button.pill:hover { color:
     spark($("spPo"), series(feedNow, 30, function (e) { return poisoned(e) ? 1 : 0; }), css("--monitor"));
     spark($("spSig"), series(c, 30, function (e) { return e.top_signal ? 1 : 0; }), css("--allow"));
     spark($("spCh"), series(feedNow, 30, function () { return 1; }), css("--allow"));
-    $("cHead").textContent = s.head_seq ? "#" + s.head_seq : "—"; $("cRec").textContent = (s.record_count || 0).toLocaleString();
+    var headSeq = Math.max(s.head_seq || 0, feedNow.length ? feedNow[0].seq : 0);
+    $("cHead").textContent = headSeq ? "#" + headSeq : "—";
+    $("cRec").textContent = (liveSessionFrom !== null ? feedNow.length : (s.record_count || 0)).toLocaleString();
     $("navBlk").textContent = t.block;
     $("sChain").className = "dot " + (ok ? "ok" : unk ? "" : "bad live"); $("sChainT").textContent = ok ? "verified" : unk ? "pending" : "BROKEN";
     $("sPol").textContent = s.policy && s.policy.version ? "v" + s.policy.version + " · " + short(s.policy.digest) : "—";
@@ -609,9 +618,27 @@ button.pill { cursor: pointer; justify-self: start; } button.pill:hover { color:
     r.addEventListener("click", function () { openD(e.seq); }); r.addEventListener("keydown", function (k) { if (k.key === "Enter") openD(e.seq); });
     return r;
   }
+  var liveSessionFrom = null;
+  function updateLiveSessionUI() {
+    var bStart = $("btnLiveSess"), bFull = $("btnFullHist");
+    if (liveSessionFrom !== null) {
+      bStart.textContent = "↺ Reset live to 0 (from #" + liveSessionFrom + ")";
+      bFull.style.display = "";
+      $("cStream").textContent = "live · session";
+    } else {
+      bStart.textContent = "▶ Start live session";
+      bFull.style.display = "none";
+      $("cStream").textContent = "live";
+    }
+  }
   function mergeFeed() {
     var m = Array.from(live.values()).concat(last ? last.feed || [] : []), u = new Set();
-    feedNow = m.filter(function (e) { if (!e || u.has(e.seq)) return false; u.add(e.seq); return true; }).sort(function (a, b) { return b.seq - a.seq; });
+    feedNow = m.filter(function (e) {
+      if (!e || u.has(e.seq)) return false;
+      if (liveSessionFrom !== null && e.seq <= liveSessionFrom) return false;
+      u.add(e.seq);
+      return true;
+    }).sort(function (a, b) { return b.seq - a.seq; });
   }
   function renderFeeds() {
     var shown = feedNow.filter(function (e) { return filter === "all" ? !!DEC[e.decision] : filter === "info" ? !DEC[e.decision] : dec(e.decision)[0] === filter; }).slice(0, 200);
@@ -639,7 +666,16 @@ button.pill { cursor: pointer; justify-self: start; } button.pill:hover { color:
     return svg;
   }
   function renderTrust(s) {
-    var t = s.trust || {}, lt = latestTrust(t), names = Object.keys(lt).sort(), h = $("gauges"); clear(h);
+    var rawT = s.trust || {}, t = rawT;
+    if (liveSessionFrom !== null) {
+      var filtSeries = {}, filtAgents = [];
+      (rawT.agents || []).forEach(function (a) {
+        var ser = ((rawT.series || {})[a] || []).filter(function (p) { return p.seq > liveSessionFrom; });
+        if (ser.length) { filtSeries[a] = ser; filtAgents.push(a); }
+      });
+      t = { agents: filtAgents, series: filtSeries, bands: rawT.bands };
+    }
+    var lt = latestTrust(t), names = Object.keys(lt).sort(), h = $("gauges"); clear(h);
     if (!names.length) empty(h, "No trust observations yet.");
     names.forEach(function (a) { var b = band(lt[a], t.bands), g = el("div", "gauge"); g.style.setProperty("--c", b[1]); g.appendChild(gauge(lt[a], b[1])); g.appendChild(el("b", "", a)); g.appendChild(el("span", "", b[0] + " band")); h.appendChild(g); });
     var host = $("trustChart"), lg = $("trustLegend"); clear(lg);
@@ -681,6 +717,21 @@ button.pill { cursor: pointer; justify-self: start; } button.pill:hover { color:
     if (!keys.length) empty($("famBars"), "No signals in view."); else bars($("famBars"), keys.map(function (k, i) { return [FAM[k] || k, by[k], css(pal[i % pal.length])]; }));
     $("famSub").textContent = keys.reduce(function (a, k) { return a + by[k]; }, 0) + " deciding signals";
     var g = s.threat_map, h = $("threat");
+    if (liveSessionFrom !== null) {
+      var agSet = {}, famSet = {}, cellMap = {};
+      calls().forEach(function (e) {
+        if (!e.top_signal || !e.agent) return;
+        var f = fam(e);
+        agSet[e.agent] = 1; famSet[f] = 1;
+        cellMap[f + "|" + e.agent] = (cellMap[f + "|" + e.agent] || 0) + 1;
+      });
+      var ags = Object.keys(agSet).sort(), fams = Object.keys(famSet).sort();
+      g = {
+        agents: ags,
+        families: fams,
+        counts: fams.map(function (f) { return ags.map(function (a) { return cellMap[f + "|" + a] || 0; }); })
+      };
+    }
     if (!g || !(g.families || []).length || !(g.agents || []).length) { empty(h, "No signals recorded."); return; }
     var cell = 46, lw = 160, top = 92, W = lw + g.agents.length * cell, H = top + g.families.length * cell;
     var svg = sv("svg", { viewBox: "0 0 " + W + " " + H, class: "chart", role: "img", "aria-label": "Signals by family and agent" });
@@ -859,12 +910,38 @@ button.pill { cursor: pointer; justify-self: start; } button.pill:hover { color:
   $("dX").addEventListener("click", closeD); $("scrim").addEventListener("click", closeD);
   document.addEventListener("keydown", function (k) { if (k.key === "Escape") closeD(); });
 
+  $("btnLiveSess").addEventListener("click", function () {
+    var head = (last && last.head_seq) || 0;
+    live.forEach(function (v) { if (v.seq > head) head = v.seq; });
+    liveSessionFrom = head;
+    spotSeq = 0;
+    updateLiveSessionUI();
+    if (last) renderAll(last);
+  });
+  $("btnFullHist").addEventListener("click", function () {
+    liveSessionFrom = null;
+    spotSeq = 0;
+    updateLiveSessionUI();
+    if (last) renderAll(last);
+  });
+  updateLiveSessionUI();
   function renderAll(s) { last = s; mergeFeed(); renderFeeds(); renderKpis(s); renderSankey(); renderSpotlight(); renderTrust(s); renderThreats(s); renderAudit(s); renderPolicy(s); renderMix(); }
   function refresh() { fetch("/api/summary", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (s) { if (s) renderAll(s); }).catch(function () {}); }
   function tick() { $("clock").textContent = new Date().toISOString().slice(11, 19); }
   route(); drawEvidence(); tick(); setInterval(tick, 1000); refresh(); setInterval(refresh, 5000);
   var es = new EventSource("/events");
-  es.addEventListener("decision", function (m) { try { var ev = JSON.parse(m.data); if (ev && ev.seq) { live.set(ev.seq, ev); if (last) { mergeFeed(); renderFeeds(); } } } catch (x) { /* ignore malformed frame */ } });
+  es.addEventListener("decision", function (m) {
+    try {
+      var ev = JSON.parse(m.data);
+      if (ev && ev.seq) {
+        live.set(ev.seq, ev);
+        if (last) {
+          if (ev.seq > (last.head_seq || 0)) last.head_seq = ev.seq;
+          mergeFeed(); renderFeeds(); renderKpis(last); renderSankey(); renderSpotlight(); renderThreats(last); renderMix();
+        }
+      }
+    } catch (x) { /* ignore malformed frame */ }
+  });
   es.onopen = function () { $("sLive").className = "dot ok live"; $("sLiveT").textContent = "live"; };
   es.onerror = function () { $("sLive").className = "dot warn"; $("sLiveT").textContent = "reconnecting"; };
 })();
