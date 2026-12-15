@@ -2,19 +2,33 @@
 # Test-only AcmeSim stack image (tool server, issuer, approver, and key init).
 # Never shipped in the broker image (enforced by internal/archcheck).
 
-FROM golang:1.27-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS build
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
-COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o /out/acmesim ./cmd/acmesim \
- && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o /out/acmesim-issuer ./cmd/acmesim-issuer \
- && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o /out/acmesim-approver ./cmd/acmesim-approver \
- && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o /out/zt-bench ./cmd/zt-bench \
- && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o /out/zt-policy ./cmd/zt-policy
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go mod download
+COPY cmd/acmesim ./cmd/acmesim
+COPY cmd/acmesim-issuer ./cmd/acmesim-issuer
+COPY cmd/acmesim-approver ./cmd/acmesim-approver
+COPY cmd/zt-bench ./cmd/zt-bench
+COPY cmd/zt-policy ./cmd/zt-policy
+COPY bench ./bench
+COPY internal ./internal
+COPY sim ./sim
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -ldflags='-s -w' -o /out/acmesim ./cmd/acmesim \
+ && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -ldflags='-s -w' -o /out/acmesim-issuer ./cmd/acmesim-issuer \
+ && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -ldflags='-s -w' -o /out/acmesim-approver ./cmd/acmesim-approver \
+ && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -ldflags='-s -w' -o /out/zt-bench ./cmd/zt-bench \
+ && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -ldflags='-s -w' -o /out/zt-policy ./cmd/zt-policy
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=build /out/acmesim /usr/local/bin/acmesim
 COPY --from=build /out/acmesim-issuer /usr/local/bin/acmesim-issuer
 COPY --from=build /out/acmesim-approver /usr/local/bin/acmesim-approver

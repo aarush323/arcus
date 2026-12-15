@@ -1,0 +1,10 @@
+{$ZT_SOC_DOMAIN} {
+	reverse_proxy https://soc:8090 {
+		# Disable response buffering so live SOC /events SSE streams immediately.
+		flush_interval -1
+		transport http {
+			tls_trusted_ca_certs /var/lib/zt/public/ca.crt
+			tls_server_name soc
+		}
+	}
+}

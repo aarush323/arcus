@@ -17,15 +17,28 @@
 #     leaf volume (never the CA) with broker-only mTLS (`--require-client-cn broker`), so strict TLS hostname
 #     verification for `https://acmesim-hr:9000/mcp` succeeds in ZT_STRICT_MODE=true while preserving key custody.
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   issuer-init-hr:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.sim
+    image: arcus-sim:local
+    pull_policy: never
     depends_on:
       issuer-init:
         condition: service_completed_successfully
     network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=8m
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    logging: *default-logging
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
@@ -42,7 +55,7 @@ services:
         EOF
           openssl x509 -req -in /tmp/acmesim-hr.csr \
             -CA /shared/issuer/pki/ca.crt -CAkey /shared/issuer/pki/ca.key \
-            -set_serial "0x$(openssl rand -hex 16)" -days 90 -sha256 \
+            -set_serial "0x$$(openssl rand -hex 16)" -days 90 -sha256 \
             -extfile /tmp/acmesim-hr.ext -out /shared/sim-hr/acmesim-hr.crt
           rm -f /tmp/acmesim-hr.csr /tmp/acmesim-hr.ext
         fi
@@ -58,13 +71,20 @@ services:
   # volume; this replaces it with the server-scoped pinned bundle, while preserving an already-active multi-MCP
   # bundle (so a later version approved by demo-pins.sh is not rolled back on restart).
   policy-init:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.sim
+    image: arcus-sim:local
+    pull_policy: never
     depends_on:
       issuer-init:
         condition: service_completed_successfully
     network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=8m
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    logging: *default-logging
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
@@ -89,12 +109,22 @@ services:
     restart: "no"
 
   acmesim-hr:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.sim
+    image: arcus-sim:local
+    pull_policy: never
     depends_on:
       issuer-init-hr:
         condition: service_completed_successfully
+    init: true
+    stop_grace_period: 5s
+    pids_limit: 128
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000"]
+      interval: 10s
+      timeout: 2s
+      retries: 10
+      start_period: 10s
+      start_interval: 1s
     command:
       - /usr/local/bin/acmesim
       - --http
@@ -135,7 +165,7 @@ services:
   broker:
     depends_on:
       acmesim-hr:
-        condition: service_started
+        condition: service_healthy
       policy-init:
         condition: service_completed_successfully
     environment:

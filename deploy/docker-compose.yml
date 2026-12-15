@@ -23,12 +23,27 @@
 #     broker -> approver:9001     (mTLS requiring CN=broker + Ed25519 signed, bound single-use receipts)
 #     soc -> broker:9090/metrics  (mTLS + Bearer token)
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   issuer-init:
+    image: arcus-sim:local
     build:
       context: ..
       dockerfile: deploy/Dockerfile.sim
     network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=8m
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    logging: *default-logging
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
@@ -108,12 +123,22 @@ services:
     restart: "no"
 
   acmesim:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.sim
+    image: arcus-sim:local
+    pull_policy: never
     depends_on:
       issuer-init:
         condition: service_completed_successfully
+    init: true
+    stop_grace_period: 5s
+    pids_limit: 128
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000"]
+      interval: 10s
+      timeout: 2s
+      retries: 10
+      start_period: 10s
+      start_interval: 1s
     command:
       - /usr/local/bin/acmesim
       - --http
@@ -154,12 +179,22 @@ services:
     restart: unless-stopped
 
   approver:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.sim
+    image: arcus-sim:local
+    pull_policy: never
     depends_on:
       issuer-init:
         condition: service_completed_successfully
+    init: true
+    stop_grace_period: 5s
+    pids_limit: 128
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9001"]
+      interval: 10s
+      timeout: 2s
+      retries: 10
+      start_period: 10s
+      start_interval: 1s
     command:
       - /usr/local/bin/acmesim-approver
       - --addr
@@ -192,6 +227,7 @@ services:
     restart: unless-stopped
 
   broker:
+    image: arcus-broker:local
     # models.lock ships onnxruntime-linux-x64; target linux/amd64 explicitly so ARM64 hosts run via emulation cleanly.
     platform: linux/amd64
     build:
@@ -201,18 +237,19 @@ services:
       issuer-init:
         condition: service_completed_successfully
       acmesim:
-        condition: service_started
+        condition: service_healthy
       approver:
-        condition: service_started
+        condition: service_healthy
       zt-witness:
         condition: service_started
-    cpus: 4.0
-    mem_limit: 8g
+    stop_grace_period: 15s
+    logging: *default-logging
     deploy:
       resources:
         limits:
           cpus: "4.0"
           memory: 8G
+          pids: 256
     environment:
       # PROXY D16 + TLS/mTLS everywhere + strict zero-trust config guard
       ZT_STRICT_MODE: "true"
@@ -293,6 +330,7 @@ services:
 
   # Offline local witness sidecar (AUDIT D4, TM-34): network_mode: none, Unix socket only, owns anchor/.
   zt-witness:
+    image: arcus-witness:local
     build:
       context: ..
       dockerfile: deploy/Dockerfile.witness
@@ -300,6 +338,9 @@ services:
       issuer-init:
         condition: service_completed_successfully
     network_mode: none
+    stop_grace_period: 5s
+    pids_limit: 128
+    logging: *default-logging
     entrypoint: ["/usr/local/bin/zt-witness"]
     command:
       - --sock
@@ -326,12 +367,16 @@ services:
 
   # Read-only SOC dashboard (techspec/SOC.md): public verification keys only + its own TLS/auth keys.
   soc:
+    image: arcus-soc:local
     build:
       context: ..
       dockerfile: deploy/Dockerfile.soc
     depends_on:
       broker:
         condition: service_started
+    stop_grace_period: 5s
+    pids_limit: 128
+    logging: *default-logging
     command:
       - --listen
       - 0.0.0.0:8090
@@ -378,6 +423,10 @@ services:
   # Host access: relays TLS 1.3 ciphertext only; isolated to zt_ingress (cannot reach acmesim, approver, or witness).
   edge:
     image: alpine/socat:1.8.0.3
+    init: true
+    stop_grace_period: 5s
+    pids_limit: 256
+    logging: *default-logging
     depends_on:
       broker:
         condition: service_started

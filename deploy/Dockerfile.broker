@@ -2,24 +2,39 @@
 # Production ZeroTrust MCP security broker image (ARCHITECTURE §6 B8; DETECT §10):
 # Go 1.27 + cgo + ONNX Runtime 1.32.0 on distroless/cc-debian12:nonroot.
 # Models and libonnxruntime are downloaded and SHA-256 verified at build time
-# from deploy/models.lock; the runtime container never needs internet access.
-# Build: docker build -f deploy/Dockerfile.broker -t zt-broker .
+# from deploy/models.lock in a dedicated parallel stage; the runtime container never needs internet access.
+# Build: docker build -f deploy/Dockerfile.broker -t arcus-broker:local .
+
+FROM debian:bookworm-slim AS models
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends unzip ca-certificates curl
+WORKDIR /src
+COPY deploy/fetch-models.sh deploy/models.lock ./deploy/
+RUN --mount=type=cache,id=arcus-models,target=/artefacts \
+    sh deploy/fetch-models.sh /artefacts \
+ && mkdir -p /staged/lib /staged/models \
+ && cp /artefacts/lib/libonnxruntime.so.1.32.0 /staged/lib/libonnxruntime.so.1.32.0 \
+ && cp -a /artefacts/models/. /staged/models/
 
 FROM golang:1.27-bookworm AS build
-RUN apt-get update && apt-get install -y --no-install-recommends unzip ca-certificates curl && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
-COPY deploy/ deploy/
-RUN sh deploy/fetch-models.sh /artefacts
-COPY . .
-RUN CGO_ENABLED=1 go build -trimpath -buildvcs=false -tags ORT -ldflags='-s -w' -o /out/broker ./cmd/broker
-RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o /out/zt-verify ./cmd/zt-verify
-RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o /out/zt-policy ./cmd/zt-policy
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go mod download
+COPY cmd/broker ./cmd/broker
+COPY cmd/zt-verify ./cmd/zt-verify
+COPY cmd/zt-policy ./cmd/zt-policy
+COPY internal ./internal
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=1 go build -trimpath -buildvcs=false -tags ORT -ldflags='-s -w' -o /out/broker ./cmd/broker \
+ && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o /out/zt-verify ./cmd/zt-verify \
+ && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o /out/zt-policy ./cmd/zt-policy
 
 FROM gcr.io/distroless/cc-debian12:nonroot
-COPY --from=build /artefacts/lib/libonnxruntime.so.1.32.0 /usr/lib/libonnxruntime.so
-COPY --from=build /artefacts/models/ /opt/zt/models/
+COPY --from=models /staged/lib/libonnxruntime.so.1.32.0 /usr/lib/libonnxruntime.so
+COPY --from=models /staged/models/ /opt/zt/models/
 COPY --from=build /out/broker /usr/local/bin/broker
 COPY --from=build /out/zt-verify /usr/local/bin/zt-verify
 COPY --from=build /out/zt-policy /usr/local/bin/zt-policy

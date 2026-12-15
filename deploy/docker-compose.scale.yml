@@ -12,13 +12,12 @@
 
 services:
   broker:
-    cpus: 8.0
-    mem_limit: 8g
     deploy:
       resources:
         limits:
           cpus: "8.0"
           memory: 8G
+          pids: 256
     ulimits:
       nofile:
         soft: 65536
@@ -26,7 +25,7 @@ services:
     environment:
       ZT_CLASSIFIER_WORKERS: "4"
       ZT_CLASSIFIER_INTRA_OP: "2"
-      ZT_CLASSIFIER_BUDGET: "1500ms"
+      ZT_CLASSIFIER_BUDGET: "3500ms"
       ZT_AUDIT_FLUSH_RECORDS: "64"
       ZT_AUDIT_CHECKPOINT_RECORDS: "100"
       ZT_AUDIT_CHECKPOINT_INTERVAL: "5s"

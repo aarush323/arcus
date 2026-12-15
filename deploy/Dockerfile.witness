@@ -4,14 +4,20 @@
 #
 # It is a separate image with its own UID (65533) so a compromise of the broker container does not hand over the
 # witness key: that separation is what makes a full log rewrite detectable (THREAT_MODEL TM-34).
-# Build: docker build -f deploy/Dockerfile.witness -t zt-witness .
+# Build: docker build -f deploy/Dockerfile.witness -t arcus-witness:local .
 
-FROM golang:1.27-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS build
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
-COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o /out/zt-witness ./cmd/zt-witness
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go mod download
+COPY cmd/zt-witness ./cmd/zt-witness
+COPY internal ./internal
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -ldflags='-s -w' -o /out/zt-witness ./cmd/zt-witness
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/zt-witness /usr/local/bin/zt-witness
