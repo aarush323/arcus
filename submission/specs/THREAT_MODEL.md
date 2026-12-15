@@ -16,8 +16,8 @@ Each control named in the §3 catalogue was checked against the code (`internal/
 
 | Status | Controls |
 |---|---|
-| built | 141 |
-| partial | 4 |
+| built | 143 |
+| partial | 2 |
 | not built | 0 |
 
 These totals are **generated from the table below, not written by hand**: `python3 scripts/tm_counts.py` parses the

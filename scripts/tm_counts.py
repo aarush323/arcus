@@ -55,11 +55,17 @@ CLAIMS = [
     # "**Partial (13), by what is missing.**" and "**Not built (0).**"
     (re.compile(r"\*\*Partial \((\d+)\)"), ("partial",)),
     (re.compile(r"\*\*Not built \((\d+)\)"), ("not built",)),
+    # Coverage summary table rows in THREAT_MODEL.md: "| built | 143 |", "| partial | 2 |", "| not built | 0 |"
+    (re.compile(r"^\|\s*built\s*\|\s*(\d+)\s*\|$"), ("built",)),
+    (re.compile(r"^\|\s*partial\s*\|\s*(\d+)\s*\|$"), ("partial",)),
+    (re.compile(r"^\|\s*not built\s*\|\s*(\d+)\s*\|$"), ("not built",)),
 ]
 
-# The docs that quote the totals: the repository root, the write-up, the specs and the SOC console (its tiles are
-# static HTML, so a stale number there ships to the demo).
-CLAIM_DIRS = ((ROOT, "*.md"), (ROOT / "writeup", "*.md"), (ROOT / "techspec", "*.md"), (ROOT / "soc" / "web", "*.md"),
+# The docs that quote the totals: the repository root, the write-up, the specs, submission docs/specs and the SOC console
+# (its tiles are static HTML, so a stale number there ships to the demo).
+CLAIM_DIRS = ((ROOT, "*.md"), (ROOT / "writeup", "*.md"), (ROOT / "techspec", "*.md"),
+              (ROOT / "submission", "*.md"), (ROOT / "submission" / "docs", "*.md"),
+              (ROOT / "submission" / "specs", "*.md"), (ROOT / "soc" / "web", "*.md"),
               (ROOT / "soc" / "web", "*.html"))
 
 
@@ -202,13 +208,19 @@ def selftest():
 
     # The claim check is role-exact: "134 built" fails although 134 is not a total, and "13 partial" passes.
     doc = ROOT / "scripts" / ".selftest-claims.md"
-    doc.write_text("132 built / 145, 13 partial, 0 not built\n134 built / 145, 13 partial\n", encoding="utf-8")
+    doc.write_text(
+        "132 built / 145, 13 partial, 0 not built\n"
+        "134 built / 145, 13 partial\n"
+        "| built | 130 |\n"
+        "| partial | 15 |\n",
+        encoding="utf-8",
+    )
     try:
         got = list(claims({"built": 132, "partial": 13, "not built": 0}, 42, [doc]))
     finally:
         doc.unlink()
-    if len(got) != 2:
-        fails.append(f"{len(got)} claims found, want 2")
+    if len(got) != 4:
+        fails.append(f"{len(got)} claims found, want 4")
     else:
         first = [(role, n) for role, n in got[0][3] if n == true_value(role, {"built": 132, "partial": 13, "not built": 0}, 42)]
         if len(first) != 3:
@@ -217,6 +229,12 @@ def selftest():
                   if n != true_value(role, {"built": 132, "partial": 13, "not built": 0}, 42)]
         if second != [("built", 134)]:
             fails.append(f"the stale claim was not caught: {got[1][3]}")
+        third = [(role, n) for role, n in got[2][3]
+                 if n != true_value(role, {"built": 132, "partial": 13, "not built": 0}, 42)]
+        fourth = [(role, n) for role, n in got[3][3]
+                  if n != true_value(role, {"built": 132, "partial": 13, "not built": 0}, 42)]
+        if third != [("built", 130)] or fourth != [("partial", 15)]:
+            fails.append(f"the stale summary table rows were not caught: {got[2][3]}, {got[3][3]}")
 
     for f in fails:
         print(f"selftest: {f}", file=sys.stderr)

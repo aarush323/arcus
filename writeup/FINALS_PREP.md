@@ -54,7 +54,7 @@ The [brief](../research/problem-statement.pdf) asks whether this agent can be tr
 
 **What is simulated?** AcmeSim supplies 26 enterprise tools. Real broker code processes calls against simulated business systems. Sentinel is the organizers' separate harness. Live used Gemma 4 E4B on a T4. These results do not validate a production IAM deployment, human response time or fleet-scale availability.
 
-**How many controls?** The [catalogue](../techspec/THREAT_MODEL.md) counts 42 threats and 145 controls. Run `python3 scripts/tm_counts.py --check`. The rows give 143 built and two partial (TM-06 P1 channel calibration and TM-40 P1 source-disjoint training splits). The summary still says 141. Built measures implementation coverage. TM-08 pins tools while filtering resources and prompts by policy. Avoid claiming universal metadata pinning.
+**How many controls?** The [catalogue](../techspec/THREAT_MODEL.md) counts 42 threats and 145 controls. Run `python3 scripts/tm_counts.py --check`. The rows give 143 built and two partial (TM-06 P1 channel calibration and TM-40 P1 source-disjoint training splits). Built measures implementation coverage. TM-08 pins tools while filtering resources and prompts by policy. Avoid claiming universal metadata pinning.
 
 ## Experiments in priority order
 
