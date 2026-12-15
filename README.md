@@ -101,6 +101,30 @@ Deployed live on AWS EC2 (`c7i.2xlarge`, `ap-southeast-2`) with Caddy Let's Encr
   </tr>
 </table>
 
+#### Live AWS Latency, Saturation & Concurrency (`c7i.2xlarge`, 1 Broker, 4 ONNX Workers)
+
+Measured directly on AWS EC2 (`ap-southeast-2`, loopback mTLS to eliminate WAN RTT) across all 5 policy roles and both `/mcp/core` & `/mcp/hr` with full ONNX detection and Ed25519 witness signing enabled:
+
+<p align="center">
+  <a href="assets/aws-live/aws-latency-concurrency.png">
+    <img src="assets/aws-live/aws-latency-concurrency.png" width="100%" alt="Arcus live AWS EC2 latency saturation ramp (25 to 100 req/s) and simultaneous concurrency sweep (10 to 200 workers).">
+  </a>
+</p>
+
+| Sustained Open-Loop Tier (10 s each) | Achieved | All `p50` | All `p99` (w/ ONNX) | Gate 2 Block `p50 / p99` | Errors / `429` |
+|---:|---:|---:|---:|---:|---:|
+| **25 req/s** (`250` calls) | 23.5 req/s | **8.1 ms** | 885.0 ms | **4.9 / 8.1 ms** | `0 / 0` |
+| **50 req/s** (`500` calls) | 41.7 req/s | **6.9 ms** | 2,609.8 ms | **4.8 / 36.1 ms** | `0 / 0` |
+| **75 req/s** (`750` calls) | 62.6 req/s | **6.6 ms** | 2,651.2 ms | **4.8 / 39.2 ms** | `0 / 0` |
+| **100 req/s** (`1,000` calls) | **81.6 req/s** | **6.4 ms** | **2,701.7 ms** | **4.8 / 41.0 ms** | `0 / 0` |
+
+| Simultaneous Concurrency Sweep | `10` | `25` | `50` | `100` | `150` | `200` *(past 32/agent cap)* |
+|---|---:|---:|---:|---:|---:|---:|
+| **HTTP 200 / HTTP 429 (`TM-31`)** | `10 / 0` | `25 / 0` | `50 / 0` | `100 / 0` | **`150 / 0`** | `180 / 20` *(clean retryable shed)* |
+| **Wall Time / `p50` Latency** | `0.76 s` · `23.7 ms` | `0.92 s` · `21.7 ms` | `2.07 s` · `58.9 ms` | `2.42 s` · `63.5 ms` | `2.64 s` · `189.8 ms` | `2.57 s` · `212.4 ms` |
+
+> **Verified post-run:** Broker RAM **`407.2 MiB`** · `zt-verify check` confirmed **`3,217 / 3,217`** hash-chained records and **`70`** Ed25519 witness checkpoints intact (`0` gaps, `0` crashes). Deterministic Gate 2 blocks stay under **`5 ms` median** even at `100 req/s`; CPU ONNX queueing (`4` workers, `8` per-agent fair-queue cap) forms the bounded `~2.7 s` p99 tail (`11×` below the 30 s budget), and `TM-31` per-agent admission control (`ZT_MAX_INFLIGHT_PER_AGENT=32`) sheds excess burst cleanly with `HTTP 429` (`code -33004`).
+
 <br>
 
 <a id="benchmarks"></a>
