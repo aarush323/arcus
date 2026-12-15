@@ -197,16 +197,42 @@ func initializeVersion(params []byte) (string, error) {
 	return p.ProtocolVersion, nil
 }
 
-// notification handles client notifications (PROXY D5, D6).
+// clientRequestKey scopes a client request id to its stream/session and verified principal, so one principal can
+// never cancel another principal's in-flight request (ARC-05).
+func clientRequestKey(in Inbound, agentID, id string) string {
+	return streamKey(in) + "|" + agentID + "|" + id
+}
+
+// notification handles client notifications (PROXY D5, D6). Notifications are authenticated and bound to the
+// verified principal before they act on a session or cancel an in-flight request (ARC-05).
 func (g *Gateway) notification(ctx context.Context, rc *reqCtx, out Responder) {
+	if !g.identify(ctx, rc, out) {
+		return
+	}
+	key := streamKey(rc.in)
+	reject := func() {
+		_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "notification_rejected",
+			Verdict: &core.Verdict{Outcome: core.Block, Operator: core.OperatorExplanation{Summary: "notification is not bound to this principal"}}})
+		_ = out.Reply(nil, 403, nil)
+	}
 	switch rc.msg.Method {
 	case "notifications/cancelled":
+		if key != "" {
+			si, ok := g.lookupSession(key)
+			if !ok || si.principal.AgentID != rc.principal.AgentID {
+				reject()
+				return
+			}
+		}
 		g.cancel(rc)
 		_ = out.Reply(nil, 202, nil)
 	case "notifications/initialized":
-		if si, ok := g.lookupSession(streamKey(rc.in)); ok {
-			_ = g.d.Upstream.Notify(ctx, si.principal, si.era, si.upstream, rc.msg)
+		si, ok := g.lookupSession(key)
+		if key == "" || !ok || si.principal.AgentID != rc.principal.AgentID {
+			reject()
+			return
 		}
+		_ = g.d.Upstream.Notify(ctx, si.principal, si.era, si.upstream, rc.msg)
 		_ = out.Reply(nil, 202, nil)
 	default:
 		_ = out.Reply(nil, 400, nil)
@@ -221,7 +247,7 @@ func (g *Gateway) cancel(rc *reqCtx) {
 	if err := unmarshal(rc.msg.Params, &p); err != nil {
 		return
 	}
-	key := streamKey(rc.in) + "|" + anyID(p.RequestID)
+	key := clientRequestKey(rc.in, rc.principal.AgentID, anyID(p.RequestID))
 	if up, ok := g.byClient.Load(key); ok {
 		if c, ok := g.inflight.Load(up); ok {
 			c.(func())()

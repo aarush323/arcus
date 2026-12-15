@@ -2,8 +2,13 @@ package identity
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
+	"os"
+	"os/signal"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -28,7 +33,7 @@ var forbiddenHeaders = []string{"jku", "x5u", "jwk"}
 // Verifier implements gateway.Authenticator using local JWKS keys (PROXY D7).
 type Verifier struct {
 	cfg    config.Identity
-	keys   *KeySet
+	keys   atomic.Pointer[KeySet]
 	replay *ReplayStore
 	skew   time.Duration
 }
@@ -69,9 +74,9 @@ func NewVerifier(cfg config.Identity, keys *KeySet, opts ...Option) (*Verifier, 
 	}
 	v := &Verifier{
 		cfg:  cfg,
-		keys: keys,
 		skew: DefaultClockSkew,
 	}
+	v.keys.Store(keys)
 	for _, opt := range opts {
 		opt(v)
 	}
@@ -90,9 +95,97 @@ func NewVerifierFromConfig(cfg config.Identity, opts ...Option) (*Verifier, erro
 	return NewVerifier(cfg, keys, opts...)
 }
 
+// Reload re-reads the configured JWKS file and atomically swaps the active KeySet. On an empty, malformed
+// or unreadable file the active keys are left untouched and the error is returned.
+func (v *Verifier) Reload() (int, error) {
+	if v.cfg.JWKSPath == "" {
+		return 0, errors.New("identity verifier has no configured JWKS path")
+	}
+	keys, err := LoadJWKS(v.cfg.JWKSPath)
+	if err != nil {
+		return 0, err
+	}
+	v.keys.Store(keys)
+	return keys.Len(), nil
+}
+
+// Watch polls the configured JWKS file on interval (when > 0) and reloads on SIGHUP until ctx is cancelled.
+// Changed files and SIGHUP are reported through onReload; unchanged files are skipped on the poll path.
+func (v *Verifier) Watch(ctx context.Context, interval time.Duration, sighup <-chan os.Signal, onReload func(count int, err error)) error {
+	var ticker *time.Ticker
+	var tickCh <-chan time.Time
+	if interval > 0 {
+		ticker = time.NewTicker(interval)
+		defer ticker.Stop()
+		tickCh = ticker.C
+	}
+	lastStat, hasStat := statJWKS(v.cfg.JWKSPath)
+	notify := func(count int, err error) {
+		if onReload != nil {
+			onReload(count, err)
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case _, open := <-sighup:
+			if !open {
+				sighup = nil
+				continue
+			}
+			count, err := v.Reload()
+			if st, statOK := statJWKS(v.cfg.JWKSPath); statOK {
+				lastStat, hasStat = st, true
+			}
+			notify(count, err)
+		case <-tickCh:
+			st, ok := statJWKS(v.cfg.JWKSPath)
+			if !ok {
+				continue
+			}
+			if hasStat && st == lastStat {
+				continue
+			}
+			count, err := v.Reload()
+			lastStat, hasStat = st, true
+			notify(count, err)
+		}
+	}
+}
+
+// WatchSignals registers a real SIGHUP listener and calls Watch until ctx is cancelled.
+func (v *Verifier) WatchSignals(ctx context.Context, interval time.Duration, onReload func(count int, err error)) error {
+	ch := make(chan os.Signal, 4)
+	signal.Notify(ch, syscall.SIGHUP)
+	defer signal.Stop(ch)
+	return v.Watch(ctx, interval, ch, onReload)
+}
+
+type jwksStatKey struct {
+	modTime int64
+	size    int64
+	ino     uint64
+}
+
+func statJWKS(path string) (jwksStatKey, bool) {
+	if path == "" {
+		return jwksStatKey{}, false
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return jwksStatKey{}, false
+	}
+	k := jwksStatKey{modTime: fi.ModTime().UnixNano(), size: fi.Size()}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st != nil {
+		k.ino = st.Ino
+	}
+	return k, true
+}
+
 // Verify validates a raw JWT at time now and returns the verified core.Principal.
 // Every error wraps gateway.ErrIdentity with a reason suitable for auditing.
-func (v *Verifier) Verify(_ context.Context, rawToken string, now time.Time) (core.Principal, error) {
+func (v *Verifier) Verify(ctx context.Context, rawToken string, now time.Time) (core.Principal, error) {
 	if rawToken == "" {
 		return core.Principal{}, fmt.Errorf("%w: missing token", gateway.ErrIdentity)
 	}
@@ -157,9 +250,14 @@ func (v *Verifier) Verify(_ context.Context, rawToken string, now time.Time) (co
 		agentID = actor
 	}
 
+	if err := v.verifySenderConstraint(ctx, claims); err != nil {
+		return core.Principal{}, err
+	}
+
 	jti, _ := stringClaim(claims, "jti")
 	if v.cfg.ReplayMode == ReplaySingleUse {
-		if err := v.replay.CheckAndMark(v.cfg.Issuer, jti, expTime.Time, now); err != nil {
+		// Keep the jti marked until exp+skew: the JWT parser still accepts the token during the leeway window.
+		if err := v.replay.CheckAndMark(v.cfg.Issuer, jti, expTime.Time.Add(v.skew), now); err != nil {
 			return core.Principal{}, err
 		}
 	}
@@ -187,7 +285,7 @@ func (v *Verifier) selectKey(t *jwt.Token) (Key, error) {
 	if kid == "" {
 		return Key{}, fmt.Errorf("%w: missing kid", gateway.ErrIdentity)
 	}
-	k, ok := v.keys.Lookup(kid)
+	k, ok := v.keys.Load().Lookup(kid)
 	if !ok {
 		return Key{}, fmt.Errorf("%w: unknown key", gateway.ErrIdentity)
 	}
@@ -196,6 +294,38 @@ func (v *Verifier) selectKey(t *jwt.Token) (Key, error) {
 		return Key{}, fmt.Errorf("%w: algorithm %q does not match key algorithm %q", gateway.ErrIdentity, alg, k.Alg)
 	}
 	return k, nil
+}
+
+// verifySenderConstraint enforces RFC 8705 cnf.x5t#S256 (or a mandatory client certificate when configured)
+// against the verified TLS client certificate thumbprint carried on ctx.
+func (v *Verifier) verifySenderConstraint(ctx context.Context, claims jwt.MapClaims) error {
+	raw, present := claims["cnf"]
+	if !present || raw == nil {
+		if v.cfg.RequireClientCert {
+			return fmt.Errorf("%w: token missing cnf.x5t#S256", gateway.ErrIdentity)
+		}
+		return nil
+	}
+	cnf, ok := raw.(map[string]any)
+	if !ok {
+		return fmt.Errorf("%w: malformed cnf claim", gateway.ErrIdentity)
+	}
+	rawThumb, ok := cnf["x5t#S256"]
+	if !ok {
+		return fmt.Errorf("%w: malformed cnf claim: missing x5t#S256", gateway.ErrIdentity)
+	}
+	expected, ok := rawThumb.(string)
+	if !ok || expected == "" {
+		return fmt.Errorf("%w: malformed cnf.x5t#S256", gateway.ErrIdentity)
+	}
+	actual := core.ClientCertThumbprint(ctx)
+	if actual == "" {
+		return fmt.Errorf("%w: client certificate required for cnf.x5t#S256", gateway.ErrIdentity)
+	}
+	if subtle.ConstantTimeCompare([]byte(actual), []byte(expected)) != 1 {
+		return fmt.Errorf("%w: client certificate does not match cnf.x5t#S256", gateway.ErrIdentity)
+	}
+	return nil
 }
 
 func classifyJWTError(err error) error {

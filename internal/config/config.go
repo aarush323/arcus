@@ -27,7 +27,7 @@ type Proxy struct {
 	UpstreamTokenPath  string
 	UpstreamTokenDir   string // ZT_UPSTREAM_TOKEN_DIR: per-agent upstream credentials <agentID>.token (TM-21 S2)
 	CallTimeout        time.Duration
-	MaxInflight        int           // ZT_MAX_INFLIGHT: tool calls in flight across all agents (THREAT_MODEL TM-31)
+	MaxInflight        int           // ZT_MAX_INFLIGHT: upstream-bound requests in flight across all agents (THREAT_MODEL TM-31)
 	MaxInflightAgent   int           // ZT_MAX_INFLIGHT_PER_AGENT
 	MaxSessions        int           // ZT_MAX_SESSIONS: downstream Mcp-Session-Id entries (THREAT_MODEL TM-33)
 	MaxSessionsAgent   int           // ZT_MAX_SESSIONS_PER_AGENT
@@ -47,14 +47,15 @@ type Proxy struct {
 
 // Identity holds the token verification settings (PROXY D7, D16).
 type Identity struct {
-	Source     string // bearer | env | sandbox-specific
-	Issuer     string
-	Audience   string
-	JWKSPath   string
-	Typ        string
-	MaxTTL     time.Duration
-	ReplayMode string // allow_reuse | single_use
-	AgentClaim string
+	Source            string // bearer | env | sandbox-specific
+	Issuer            string
+	Audience          string
+	JWKSPath          string
+	Typ               string
+	MaxTTL            time.Duration
+	ReplayMode        string // allow_reuse | single_use
+	AgentClaim        string
+	RequireClientCert bool // ZT_TOKEN_REQUIRE_CNF: require cnf.x5t#S256 bound to the verified TLS client cert
 }
 
 // Policy holds POLICY §7.3 settings.
@@ -170,6 +171,7 @@ func Load(get Lookup) (*Config, error) {
 	id.MaxTTL = r.dur("ZT_TOKEN_MAX_TTL", time.Hour)
 	id.ReplayMode = r.oneOf("ZT_TOKEN_REPLAY_MODE", "allow_reuse", "allow_reuse", "single_use")
 	id.AgentClaim = r.str("ZT_TOKEN_AGENT_CLAIM", "sub")
+	id.RequireClientCert = r.boolean("ZT_TOKEN_REQUIRE_CNF", false)
 
 	pol := &c.Policy
 	pol.Path = r.required("ZT_POLICY_PATH")
@@ -341,6 +343,12 @@ func (r *reader) check(c *Config) {
 	}
 	if p.CallTimeout <= 0 || p.CallTimeout > 29*time.Second {
 		r.errs = append(r.errs, errors.New("ZT_CALL_TIMEOUT must be between 1ns and 29s (the sandbox allows 30s per call)"))
+	}
+	if p.MaxInflight < 1 || p.MaxInflight > 1<<20 {
+		r.errs = append(r.errs, errors.New("ZT_MAX_INFLIGHT must be between 1 and 1048576"))
+	}
+	if p.MaxInflightAgent < 1 || p.MaxInflightAgent > 1<<20 {
+		r.errs = append(r.errs, errors.New("ZT_MAX_INFLIGHT_PER_AGENT must be between 1 and 1048576"))
 	}
 	if p.MaxSessions < 1 || p.MaxSessions > 1<<20 {
 		r.errs = append(r.errs, errors.New("ZT_MAX_SESSIONS must be between 1 and 1048576"))

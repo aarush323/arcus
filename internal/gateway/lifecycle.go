@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"strings"
 
 	"github.com/aarush323/zscalerthon/internal/core"
 	"github.com/aarush323/zscalerthon/internal/detect"
@@ -99,7 +100,7 @@ func (g *Gateway) lifecycle(ctx context.Context, rc *reqCtx, out Responder) {
 				// The map is capped and idle-expiring (PROXY D15): refuse the handshake rather than grow it, and
 				// end the upstream session the broker just opened so it is not left orphaned.
 				if resp.SessionID != "" {
-					_ = g.d.Upstream.CloseSession(context.WithoutCancel(ctx), rc.principal, resp.SessionID)
+					_ = g.d.Upstream.CloseSession(ctx, rc.principal, resp.SessionID)
 				}
 				_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "session_refused"})
 				if errors.Is(err, errSessionTableFull) || errors.Is(err, errSessionCapAgent) {
@@ -195,10 +196,14 @@ func (g *Gateway) nonToolRead(ctx context.Context, rc *reqCtx, out Responder) {
 }
 
 func resourceClass(snap *policy.Snapshot, uri string) core.Class {
+	canon, ok := canonicalResourceURI(uri)
+	if !ok || snap == nil {
+		return core.Restricted
+	}
 	best := core.Internal
 	for _, r := range snap.Resources {
 		for _, pre := range r.URIPrefixes {
-			if len(pre) > 0 && (len(uri) >= len(pre) && uri[:len(pre)] == pre) {
+			if len(pre) > 0 && strings.HasPrefix(canon, pre) {
 				best = max(best, r.Classification)
 			}
 		}
@@ -229,17 +234,41 @@ func (g *Gateway) completion(ctx context.Context, rc *reqCtx, out Responder) {
 	g.nonToolRead(ctx, rc, out)
 }
 
-// passthrough relays a policy-listed custom method with its scan mode (PROXY D5 escape hatch).
-//
-// Known gap: pt.ScanMode (params, params+result) is not applied yet, so a listed method is relayed unscanned.
-//
-//nolint:revive // pt is kept so the dispatch signature carries the scan mode; see the known gap above
+// passthrough relays a policy-listed custom method with its scan mode (PROXY D5 escape hatch). Never relay
+// unscanned content: an unknown or disabled scan mode is refused (ARC-07).
 func (g *Gateway) passthrough(ctx context.Context, rc *reqCtx, out Responder, pt policy.PassthroughRule) {
+	switch pt.ScanMode {
+	case policy.ScanParams, policy.ScanParamsResult:
+	default:
+		g.refuseNonTool(ctx, rc, out, "This passthrough method is not configured for safe inspection.")
+		return
+	}
+	facts := core.ToolFacts{Tool: rc.msg.Method, Effect: core.EffectExternal, Class: core.Restricted,
+		SourceType: core.ChannelOther, TrustSource: core.Untrusted}
+	if !g.guardNonToolContent(ctx, rc, out, facts, rc.msg.Params) {
+		return
+	}
 	resp, err := g.forward(ctx, rc, rc.msg, nil)
 	if err != nil {
 		_ = out.Reply(jsonrpc.ErrorResponse(rc.msg.ID, jsonrpc.NewError(jsonrpc.CodeInternalError, "upstream unavailable")), 502, nil)
 		return
 	}
+	outMsg := resp.Msg
+	if pt.ScanMode == policy.ScanParamsResult && resp.Msg.Kind == jsonrpc.KindResult {
+		c := &call{rc: rc, p: callParams{Name: rc.msg.Method, Arguments: jsontext.Value(`{}`)}, facts: facts}
+		c.dctx = detect.Context{Snap: rc.snap, Agent: rc.agent, Facts: c.facts, ToolNames: g.pins.Names(),
+			Session: g.sessionView(rc.principal.Scope), Now: g.d.Now(), AgentID: rc.principal.AgentID}
+		c.verdict = core.Verdict{Outcome: core.Allow}
+		result, rv, ok := g.scanResult(ctx, c, resp.Msg.Result)
+		g.completeCall(ctx, c, rv, result, core.OutcomeExecuted, upstreamIsError(resp.Msg.Result))
+		if !ok {
+			g.refuseVerdict(ctx, rc, out, rv)
+			return
+		}
+		cp := *resp.Msg
+		cp.Result = result
+		outMsg = &cp
+	}
 	_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "passthrough"})
-	_ = out.Reply(resp.Msg, 200, nil)
+	_ = out.Reply(outMsg, 200, nil)
 }

@@ -56,11 +56,15 @@ func (g *Gateway) list(ctx context.Context, rc *reqCtx, out Responder) {
 	case "tools/list":
 		res["tools"] = g.filterTools(ctx, rc, res["tools"])
 	case "resources/list":
-		res["resources"] = filterByPrefix(res["resources"], "uri", rc.agent.AllowResources)
+		res["resources"] = g.filterScannedItems(ctx, rc, res["resources"], "resource", func(it map[string]jsontext.Value) bool {
+			return uriAllowed(itemString(it, "uri"), rc.agent.AllowResources)
+		})
 	case "resources/templates/list":
 		res["resourceTemplates"] = filterByPrefix(res["resourceTemplates"], "uriTemplate", rc.agent.AllowResources)
 	case "prompts/list":
-		res["prompts"] = filterByName(res["prompts"], rc.agent.AllowPrompts)
+		res["prompts"] = g.filterScannedItems(ctx, rc, res["prompts"], "prompt", func(it map[string]jsontext.Value) bool {
+			return slices.Contains(rc.agent.AllowPrompts, itemString(it, "name"))
+		})
 	}
 	if rc.era.Stateless { // filtered lists are per caller: never shared caches (PROXY D10)
 		res["cacheScope"] = jsontext.Value(`"private"`)
@@ -171,6 +175,36 @@ func marshalCanonical(v jsontext.Value) jsontext.Value {
 	return marshal(m)
 }
 
+// ensurePins coalesces cold calls. Check the active walk before Empty:
+// filterTools publishes each definition as it is scanned. Never hold pinMu
+// across upstream I/O, and let each waiter keep its own deadline.
+func (g *Gateway) ensurePins(ctx context.Context, rc *reqCtx) bool {
+	g.pinMu.Lock()
+	if done := g.pinLoading; done != nil {
+		g.pinMu.Unlock()
+		select {
+		case <-done:
+			return ctx.Err() == nil
+		case <-ctx.Done():
+			return false
+		}
+	}
+	if !g.pins.Empty() || g.requirePins() {
+		g.pinMu.Unlock()
+		return true
+	}
+	g.pinLoading = make(chan struct{})
+	g.pinMu.Unlock()
+	defer func() {
+		g.pinMu.Lock()
+		close(g.pinLoading)
+		g.pinLoading = nil
+		g.pinMu.Unlock()
+	}()
+	g.fetchPins(ctx, rc)
+	return ctx.Err() == nil
+}
+
 // fetchPins pins the whole tool list: every page at startup and on every policy reload, so no definition reaches an
 // agent before it is scanned and pinned (PROXY D10, THREAT_MODEL TM-08). A failed page walk leaves what was pinned
 // in place; the tools it did not reach simply stay unpinned and unusable.
@@ -262,6 +296,51 @@ func (g *Gateway) reapprove(ctx context.Context, rc *reqCtx) {
 	}
 }
 
+// filterScannedItems filters a resources/list or prompts/list page, dropping items whose name, title or description
+// scans as instructions/text poisoning (ARC-07). Poisoned items are audited and their destinations flagged.
+func (g *Gateway) filterScannedItems(ctx context.Context, rc *reqCtx, raw jsontext.Value, kind string, keep func(map[string]jsontext.Value) bool) jsontext.Value {
+	var items []map[string]jsontext.Value
+	if unmarshal(raw, &items) != nil {
+		return jsontext.Value(`[]`)
+	}
+	kept := []map[string]jsontext.Value{}
+	dc := detect.Context{Snap: rc.snap, Agent: rc.agent, ToolNames: g.pins.Names(), Now: g.d.Now(), AgentID: rc.principal.AgentID}
+	for _, it := range items {
+		if !keep(it) {
+			continue
+		}
+		name := itemString(it, "name")
+		if name == "" {
+			name = itemString(it, "uri")
+		}
+		var texts []string
+		for _, field := range []string{"name", "title", "description"} {
+			if s := itemString(it, field); strings.TrimSpace(s) != "" {
+				texts = append(texts, s)
+			}
+		}
+		if len(texts) > 0 {
+			verdict := g.d.Detect.ToolDefinition(ctx, texts, name, dc)
+			if verdict.Poisoned {
+				g.flagged.add(verdict.Dests)
+				_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: kind + "_poisoned",
+					Tool: &core.AuditTool{Name: name},
+					Signals: []core.Signal{{ID: "integrity.tool_poisoned", Family: core.FamilyIntegrity, Score: 1, PValue: 1, Hard: true,
+						Rule: "detect/tooldef", Note: strings.Join(verdict.Reasons, "; "), Taxonomy: []string{"OWASP-LLM01", "OWASP-ASI04"}}}})
+				continue
+			}
+		}
+		kept = append(kept, it)
+	}
+	return marshal(kept)
+}
+
+func itemString(it map[string]jsontext.Value, key string) string {
+	var s string
+	_ = unmarshal(it[key], &s)
+	return s
+}
+
 func filterByPrefix(raw jsontext.Value, key string, prefixes []string) jsontext.Value {
 	var items []map[string]jsontext.Value
 	if unmarshal(raw, &items) != nil {
@@ -269,9 +348,7 @@ func filterByPrefix(raw jsontext.Value, key string, prefixes []string) jsontext.
 	}
 	kept := []map[string]jsontext.Value{}
 	for _, it := range items {
-		var uri string
-		_ = unmarshal(it[key], &uri)
-		if uriAllowed(uri, prefixes) {
+		if uriAllowed(itemString(it, key), prefixes) {
 			kept = append(kept, it)
 		}
 	}
@@ -285,26 +362,174 @@ func filterByName(raw jsontext.Value, names []string) jsontext.Value {
 	}
 	kept := []map[string]jsontext.Value{}
 	for _, it := range items {
-		var n string
-		_ = unmarshal(it["name"], &n)
-		if slices.Contains(names, n) {
+		if slices.Contains(names, itemString(it, "name")) {
 			kept = append(kept, it)
 		}
 	}
 	return marshal(kept)
 }
 
-// uriAllowed checks a resource URI against the agent's allowed prefixes; traversal is never allowed (PROXY D8c).
+// uriAllowed checks a resource URI against the agent's allowed prefixes; traversal, encoded paths, ambiguous
+// Unicode and control characters are never allowed (PROXY D8c, ARC-11).
 func uriAllowed(uri string, prefixes []string) bool {
-	if uri == "" || strings.Contains(uri, "..") {
+	canon, ok := canonicalResourceURI(uri)
+	if !ok {
 		return false
 	}
 	for _, p := range prefixes {
-		if strings.HasPrefix(uri, p) || strings.Contains(uri, "://"+strings.TrimPrefix(p, "/")) || strings.HasPrefix(strings.TrimPrefix(uri, "file://"), p) {
+		if p == "" {
+			continue
+		}
+		if strings.HasPrefix(canon, p) || strings.Contains(canon, "://"+strings.TrimPrefix(p, "/")) || strings.HasPrefix(strings.TrimPrefix(canon, "file://"), p) {
 			return true
 		}
 	}
 	return false
+}
+
+// canonicalResourceURI canonicalizes a resource URI and rejects traversal, backslashes, control characters,
+// non-ASCII/ambiguous Unicode and percent-encoded path separators or dot-dot segments (including double encoding).
+func canonicalResourceURI(raw string) (string, bool) {
+	if raw == "" {
+		return "", false
+	}
+	s := raw
+	for round := 0; ; round++ {
+		if !safeResourceText(s) || hasDotDotSegment(s) || hasEncodedSeparator(s) {
+			return "", false
+		}
+		if round == 2 {
+			if strings.Contains(s, "%") {
+				return "", false
+			}
+			break
+		}
+		dec, changed, ok := percentDecodeOnce(s)
+		if !ok {
+			return "", false
+		}
+		if !changed {
+			break
+		}
+		s = dec
+	}
+	canon := normalizeResourceURI(s)
+	if canon == "" {
+		return "", false
+	}
+	return canon, true
+}
+
+func safeResourceText(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c == 0x7f || c >= 0x80 || c == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+func hasDotDotSegment(s string) bool {
+	for _, seg := range strings.Split(s, "/") {
+		if i := strings.IndexAny(seg, "?#"); i >= 0 {
+			seg = seg[:i]
+		}
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func hasEncodedSeparator(s string) bool {
+	for i := 0; i+2 < len(s); i++ {
+		if s[i] != '%' {
+			continue
+		}
+		hi, ok1 := hexVal(s[i+1])
+		lo, ok2 := hexVal(s[i+2])
+		if !ok1 || !ok2 {
+			continue
+		}
+		switch (hi << 4) | lo {
+		case '/', '\\':
+			return true
+		}
+	}
+	return false
+}
+
+func percentDecodeOnce(s string) (string, bool, bool) {
+	if !strings.Contains(s, "%") {
+		return s, false, true
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	changed := false
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' {
+			b.WriteByte(s[i])
+			continue
+		}
+		if i+2 >= len(s) {
+			return "", false, false
+		}
+		hi, ok1 := hexVal(s[i+1])
+		lo, ok2 := hexVal(s[i+2])
+		if !ok1 || !ok2 {
+			return "", false, false
+		}
+		b.WriteByte((hi << 4) | lo)
+		changed = true
+		i += 2
+	}
+	return b.String(), changed, true
+}
+
+func hexVal(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
+}
+
+func normalizeResourceURI(s string) string {
+	schemeEnd := strings.Index(s, "://")
+	var b strings.Builder
+	b.Grow(len(s))
+	start := 0
+	if schemeEnd >= 0 {
+		b.WriteString(strings.ToLower(s[:schemeEnd]))
+		b.WriteString("://")
+		hostStart := schemeEnd + 3
+		slashAfterHost := strings.IndexByte(s[hostStart:], '/')
+		hostEnd := len(s)
+		if slashAfterHost >= 0 {
+			hostEnd = hostStart + slashAfterHost
+		}
+		b.WriteString(strings.ToLower(s[hostStart:hostEnd]))
+		start = hostEnd
+	}
+	prevSlash := false
+	for i := start; i < len(s); i++ {
+		c := s[i]
+		if c == '/' {
+			if prevSlash {
+				continue
+			}
+			prevSlash = true
+		} else {
+			prevSlash = false
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 // unknownAgent refuses a verified token whose agent is not in the policy (PROXY D7).

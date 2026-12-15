@@ -115,6 +115,32 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("identity: %w", err)
 	}
+	jwksPoll := cfg.Policy.PollInterval
+	if jwksPoll <= 0 {
+		jwksPoll = 5 * time.Second
+	}
+	go func() {
+		err := verifier.WatchSignals(ctx, jwksPoll, func(count int, reloadErr error) {
+			if reloadErr != nil {
+				log.Error("jwks reload failed", "err", reloadErr.Error())
+				if _, aerr := auditor.Append(context.Background(), core.AuditInput{
+					Kind: core.KindMCPEvent, EventType: "jwks_reload_failed", At: time.Now(),
+				}); aerr != nil {
+					metrics.AuditAppendFailed()
+				}
+				return
+			}
+			log.Info("jwks reloaded", "keys", count)
+			if _, aerr := auditor.Append(context.Background(), core.AuditInput{
+				Kind: core.KindMCPEvent, EventType: "jwks_reloaded", At: time.Now(),
+			}); aerr != nil {
+				metrics.AuditAppendFailed()
+			}
+		})
+		if err != nil && !errors.Is(err, context.Canceled) {
+			log.Error("jwks watch stopped", "err", err.Error())
+		}
+	}()
 	up, closeUp, err := newUpstream(cfg, log)
 	if err != nil {
 		return fmt.Errorf("upstream: %w", err)

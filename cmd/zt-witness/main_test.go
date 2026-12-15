@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -209,6 +210,40 @@ func TestWitnessSocketIsNotWorldConnectable(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestWitnessRejectsPermissiveKeyModes(t *testing.T) {
+	dir := t.TempDir()
+	brokerSkey, brokerVkey, err := audit.GenerateKeypair("zerotrust-broker-k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	witnessSkey, _, err := audit.GenerateKeypair("zerotrust-witness-w1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "broker.pub"), brokerVkey)
+	writeFile(t, filepath.Join(dir, "broker.key"), brokerSkey)
+	writeFile(t, filepath.Join(dir, "witness.key"), witnessSkey)
+	keyPath := filepath.Join(dir, "witness.key")
+	pubPath := filepath.Join(dir, "broker.pub")
+	statePath := filepath.Join(dir, "witness.state")
+
+	if err := os.Chmod(keyPath, 0o644); err != nil { // #nosec G302 -- the refusing mode under test
+		t.Fatal(err)
+	}
+	if _, err := NewServer(keyPath, pubPath, statePath, nil); err == nil || !strings.Contains(err.Error(), "--key") {
+		t.Fatalf("group/world-readable witness key accepted or error missing --key: %v", err)
+	}
+	if err := os.Chmod(keyPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(pubPath, 0o666); err != nil { // #nosec G302 -- the refusing mode under test
+		t.Fatal(err)
+	}
+	if _, err := NewServer(keyPath, pubPath, statePath, nil); err == nil || !strings.Contains(err.Error(), "--broker-pubkey") {
+		t.Fatalf("group/world-writable broker pubkey accepted or error missing --broker-pubkey: %v", err)
+	}
 }
 
 func writeFile(t *testing.T, path, contents string) {

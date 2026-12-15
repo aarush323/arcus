@@ -31,18 +31,19 @@ type callParams struct {
 
 // call is the state of one tools/call through the pipeline.
 type call struct {
-	rc      *reqCtx
-	p       callParams
-	pin     *PinnedTool // the pinned definition the call is checked against (nil when the name is not pinned)
-	tool    *policy.ToolSpec
-	allow   *policy.CompiledAllowTool
-	facts   core.ToolFacts
-	dctx    detect.Context
-	req     detect.RequestResult
-	verdict core.Verdict
-	signals []core.Signal
-	stepUp  *core.StepUpRecord
-	quarSHA string // SHA-256 of the quarantined original, filled when the result is quarantined (TM-36 P1)
+	rc       *reqCtx
+	p        callParams
+	pin      *PinnedTool // the pinned definition the call is checked against (nil when the name is not pinned)
+	tool     *policy.ToolSpec
+	allow    *policy.CompiledAllowTool
+	facts    core.ToolFacts
+	dctx     detect.Context
+	req      detect.RequestResult
+	verdict  core.Verdict
+	signals  []core.Signal
+	stepUp   *core.StepUpRecord
+	failMode string // ML fail mode recorded in the audit record when an ML step failed (TM-07 P4)
+	quarSHA  string // SHA-256 of the quarantined original, filled when the result is quarantined (TM-36 P1)
 	// refusedPayload, when set, is the request content that caused a refusal other than the tool arguments (an MRTR
 	// inputResponses answer, TM-15). The audit record hashes it instead of the arguments, so the evidence names the
 	// bytes that were refused.
@@ -69,17 +70,12 @@ func (g *Gateway) toolsCall(ctx context.Context, rc *reqCtx, out Responder) {
 		g.unknownAgent(ctx, rc, out)
 		return
 	}
-	release, ok := g.limits.acquire(rc.principal.AgentID)
-	if !ok {
-		g.busyError(ctx, rc, out, "too many tool calls in flight; retry shortly")
-		return
-	}
-	defer release()
 	// A signed policy that binds definitions to approved hashes is reloaded without a restart: re-check the pins
 	// on every call, and pin the whole list before the first call when the registry is still empty (PROXY D10).
 	g.reapprove(ctx, rc)
-	if g.pins.Empty() && !g.requirePins() {
-		g.fetchPins(ctx, rc)
+	if !g.ensurePins(ctx, rc) {
+		g.busyError(ctx, rc, out, "tool discovery timed out; retry shortly")
+		return
 	}
 	sv := g.sessionView(rc.principal.Scope)
 	c.pin, _ = g.pins.Tool(c.p.Name)
@@ -177,8 +173,29 @@ func (g *Gateway) decideRequest(ctx context.Context, c *call, sv core.SessionVie
 	c.verdict = g.d.Decide.Decide(decide.Facts{Phase: decide.Request, AgentID: rc.principal.AgentID, Tool: c.facts, Policy: pf,
 		Signals: c.signals, Session: sv, External: req.External})
 	if req.MLFailed != nil {
+		c.failMode = string(ev.FailMode)
 		c.verdict.Delta.MarkUntrusted = true
+		if ev.FailMode != policy.FailOpenMonitor {
+			alreadyBlocked := c.verdict.Outcome == core.Block
+			c.verdict.Outcome = core.Block
+			if !alreadyBlocked || c.verdict.Agent.Code == "" {
+				c.verdict.Agent = core.AgentExplanation{Code: "availability.ml_timeout",
+					Reason: "The security classifier timed out on a sensitive call, so it was blocked.",
+					Hint:   "Retry the same call shortly."}
+			}
+			sp.End()
+			rc.stages.Decide = since(g.d.Now(), t2)
+			return false
+		}
 		c.verdict.Outcome = core.Stricter(c.verdict.Outcome, core.AllowWithMonitoring)
+	}
+	if req.Truncated {
+		c.verdict.Outcome = core.Block
+		if c.verdict.Agent.Code == "" {
+			c.verdict.Agent = core.AgentExplanation{Code: "availability.scan_truncated",
+				Reason: "The request was too large to inspect completely, so it was blocked.",
+				Hint:   "Reduce the size of the request."}
+		}
 	}
 	sp.End()
 	rc.stages.Decide = since(g.d.Now(), t2)
@@ -248,7 +265,7 @@ func (g *Gateway) finishRefused(ctx context.Context, c *call, out Responder) {
 	g.d.Sessions.Apply(rc.principal.Scope, delta)
 	v := c.verdict
 	_ = g.audit(ctx, rc, core.AuditInput{Kind: core.KindCallRefused, Tool: g.auditTool(c), Verdict: &v, Outcome: core.OutcomeRefused,
-		Signals: c.signals, StepUp: c.stepUp, TrustBefore: c.dctx.Session.Trust.Score()})
+		Signals: c.signals, StepUp: c.stepUp, TrustBefore: c.dctx.Session.Trust.Score(), FailMode: c.failMode})
 	_ = out.Reply(jsonrpc.Response(rc.msg.ID, refusal(rc.era, v, rc.decision)), 200, nil)
 }
 
@@ -290,7 +307,7 @@ func (g *Gateway) forwardCall(ctx context.Context, c *call, out Responder, sv co
 	if c.facts.Effect != core.EffectRead { // durable intent before execution (PROXY D13)
 		v := c.verdict
 		if err := g.audit(ctx, rc, core.AuditInput{Kind: core.KindCallDispatched, Tool: g.auditTool(c), Verdict: &v, Signals: c.signals,
-			StepUp: c.stepUp, TrustBefore: sv.Trust.Score()}); err != nil {
+			StepUp: c.stepUp, TrustBefore: sv.Trust.Score(), FailMode: c.failMode}); err != nil {
 			c.verdict = core.Verdict{Outcome: core.Block, Agent: core.AgentExplanation{Code: "audit_unavailable", Reason: "The action could not be recorded, so it was not run.", Hint: "Retry later."}}
 			g.finishRefused(ctx, c, out)
 			return
@@ -360,6 +377,15 @@ func (g *Gateway) scanResult(ctx context.Context, c *call, result jsontext.Value
 	rc.stages.RespDetect = since(g.d.Now(), t0)
 	if err != nil {
 		return nil, withheldVerdict("availability.detector_timeout"), false
+	}
+	if rres.Truncated {
+		g.quarantine(ctx, c, clean)
+		c.signals = append(c.signals, rres.Signals...)
+		c.signals = append(c.signals, core.Signal{ID: "availability.scan_truncated", Family: core.FamilyAvailability,
+			Score: 1, PValue: 1, Hard: true, Rule: "fields/caps"})
+		v := withheldVerdict("availability.scan_truncated")
+		v.Delta.MarkUntrusted = true
+		return nil, v, false
 	}
 	// structuredContent must match the pinned outputSchema; then the decision engine turns the scan into a verdict.
 	if s := g.outputSignal(c.pin, clean); s != nil { // structuredContent must match the pinned outputSchema
@@ -475,7 +501,7 @@ func (g *Gateway) completeCall(ctx context.Context, c *call, rv core.Verdict, re
 		final.Action = action
 	}
 	in := core.AuditInput{Kind: core.KindCallCompleted, Tool: g.auditTool(c), Verdict: &final, Outcome: outcome, UpstreamIsError: upstreamErr,
-		Signals: c.signals, StepUp: c.stepUp, TrustBefore: c.dctx.Session.Trust.Score(), QuarantineSHA: c.quarSHA}
+		Signals: c.signals, StepUp: c.stepUp, TrustBefore: c.dctx.Session.Trust.Score(), QuarantineSHA: c.quarSHA, FailMode: c.failMode}
 	if result != nil {
 		in.ResultSHA256 = sha(result)
 	}

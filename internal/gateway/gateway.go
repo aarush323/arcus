@@ -88,7 +88,7 @@ type Deps struct {
 	// IncludeRedactedArgs fills short DLP-redacted argument previews into audit records (THREAT_MODEL TM-36 S1;
 	// ZT_AUDIT_INCLUDE_REDACTED_ARGS). Off by default: audit records then carry args_sha256 and args_shape only.
 	IncludeRedactedArgs bool
-	// MaxInflight and MaxInflightPerAgent cap tool calls in flight (THREAT_MODEL TM-31); 0 means 256 and 32.
+	// MaxInflight and MaxInflightPerAgent cap upstream-bound requests in flight (THREAT_MODEL TM-31); 0 means 256 and 32.
 	MaxInflight, MaxInflightPerAgent int
 	// MaxSessions, MaxSessionsPerPrincipal and SessionIdleTTL bound the downstream session map (THREAT_MODEL
 	// TM-33, PROXY D15); 0 means 1024, 16 and 30 minutes.
@@ -106,6 +106,8 @@ type Deps struct {
 type Gateway struct {
 	d          Deps
 	pins       *PinSet
+	pinMu      sync.Mutex
+	pinLoading chan struct{} // closed after lazy discovery, including all pages
 	schemas    *schemaCache  // compiled input/output schemas of pinned tools (THREAT_MODEL TM-18, TM-05)
 	limits     *limiter      // tool calls in flight, globally and per agent (THREAT_MODEL TM-31)
 	flagged    flaggedSet    // destinations named in poisoned tool definitions and server instructions (all scopes)
@@ -249,7 +251,21 @@ func (g *Gateway) request(ctx context.Context, rc *reqCtx, out Responder) {
 
 	ctx, cancel := context.WithDeadline(ctx, rc.start.Add(g.d.CallTimeout))
 	defer cancel()
-	switch mcp.TreatmentOf(rc.msg.Method, rc.era.Stateless) {
+	treatment := mcp.TreatmentOf(rc.msg.Method, rc.era.Stateless)
+	// Discovery and non-tool reads can be as expensive as a tool call. Share
+	// the same budget, leaving local ping and cancellation available at capacity.
+	switch treatment {
+	case mcp.FullPipeline, mcp.ListFiltered, mcp.Lifecycle, mcp.NonToolRead, mcp.Completion:
+		if rc.agent != nil {
+			release, ok := g.limits.acquire(rc.principal.AgentID)
+			if !ok {
+				g.busyError(ctx, rc, out, "too many requests in flight; retry shortly")
+				return
+			}
+			defer release()
+		}
+	}
+	switch treatment {
 	case mcp.FullPipeline:
 		g.toolsCall(ctx, rc, out)
 	case mcp.ListFiltered:
@@ -294,6 +310,8 @@ func (g *Gateway) deleteSession(ctx context.Context, in Inbound, out Responder) 
 		_ = out.Reply(nil, 403, nil)
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, g.d.CallTimeout)
+	defer cancel()
 	_ = g.d.Upstream.CloseSession(ctx, si.principal, si.upstream)
 	g.sessions.delete(streamKey(in))
 	_ = out.Reply(nil, 200, nil)

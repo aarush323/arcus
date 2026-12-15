@@ -127,7 +127,7 @@ func (g *Gateway) forward(ctx context.Context, rc *reqCtx, m *jsonrpc.Message, o
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	upKey := up.String()
-	clientKey := streamKey(rc.in) + "|" + rc.msg.ID.String()
+	clientKey := clientRequestKey(rc.in, rc.principal.AgentID, rc.msg.ID.String())
 	g.inflight.Store(upKey, func() { cancel() })
 	g.byClient.Store(clientKey, upKey)
 	defer g.inflight.Delete(upKey)

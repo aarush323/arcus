@@ -282,6 +282,48 @@ func TestMultiClientEvictsIdleClients(t *testing.T) {
 	}
 }
 
+// TestMultiClientRotatesPerAgentToken: an active cached client picks up a rotated per-agent credential on the next
+// call instead of keeping the old token until idle eviction.
+func TestMultiClientRotatesPerAgentToken(t *testing.T) {
+	dir := t.TempDir()
+	writeToken(t, dir, "finance", "fin-token-v1")
+	srv := newRecordingServer(t)
+	c, err := NewMultiClient(MultiConfig{URL: srv.srv.URL, TokenDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseIdleConnections()
+
+	if _, err := c.Send(context.Background(), callReq("finance", "tools/call"), nil); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	oldClient := c.agents["finance"].client
+	c.mu.Unlock()
+
+	writeToken(t, dir, "finance", "fin-token-v2")
+	if _, err := c.Send(context.Background(), callReq("finance", "tools/call"), nil); err != nil {
+		t.Fatal(err)
+	}
+	got := srv.seen()
+	if len(got) != 2 {
+		t.Fatalf("%d requests, want 2", len(got))
+	}
+	if got[0].Auth != "Bearer fin-token-v1" || got[1].Auth != "Bearer fin-token-v2" {
+		t.Fatalf("credentials = %q then %q, want v1 then v2", got[0].Auth, got[1].Auth)
+	}
+	c.mu.Lock()
+	newClient := c.agents["finance"].client
+	newToken := c.agents["finance"].token
+	c.mu.Unlock()
+	if newClient == oldClient {
+		t.Fatal("cached client was not rebuilt after token rotation")
+	}
+	if newToken != "fin-token-v2" {
+		t.Fatalf("cached agent token = %q, want fin-token-v2", newToken)
+	}
+}
+
 // TestMultiClientAgentIDIsAPathName: an agent ID that could escape the token directory is refused, never used to
 // read a neighbour file.
 func TestMultiClientAgentIDIsAPathName(t *testing.T) {

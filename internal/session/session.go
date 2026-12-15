@@ -24,6 +24,8 @@ const (
 	MaxProvenance   = 512 // untrusted-provenance addresses per set
 	GainWindow      = 10 * time.Minute
 	MaxGainPerWin   = 0.05
+	// DefaultMaxScopes bounds the per-scope state map (normal and Sentinel modes).
+	DefaultMaxScopes = 4096
 )
 
 // Params are the lifetimes and trust parameters (from the policy's taint_ttl and decide tables).
@@ -34,6 +36,8 @@ type Params struct {
 	PriorAlpha          float64
 	PriorBeta           float64
 	Forget              float64
+	MaxScopes           int           // maximum live scopes; 0 means DefaultMaxScopes
+	IdleTTL             time.Duration // idle lifetime of a scope entry; 0 means max(2*TaintTTL, 2*UntrustedTTL, 1h)
 }
 
 // Store is the in-memory session store. Safe for concurrent use.
@@ -43,6 +47,7 @@ type Store struct {
 	p         Params
 	scopes    map[core.Scope]*state
 	baselines map[string]*core.Trust
+	lastSweep time.Time
 }
 
 type fpEntry struct {
@@ -77,17 +82,37 @@ type state struct {
 
 // New returns an empty store.
 func New(p Params, now func() time.Time) *Store {
+	if p.MaxScopes <= 0 {
+		p.MaxScopes = DefaultMaxScopes
+	}
+	if p.IdleTTL <= 0 {
+		p.IdleTTL = max(2*p.TaintTTL, 2*p.UntrustedTTL, time.Hour)
+	}
 	return &Store{now: now, p: p, scopes: map[core.Scope]*state{}, baselines: map[string]*core.Trust{}}
 }
 
 // get returns the live state for scope, creating or expiring it; caller holds s.mu.
 func (s *Store) get(scope core.Scope) *state {
 	now := s.now()
+	if s.lastSweep.IsZero() || now.Sub(s.lastSweep) >= s.p.IdleTTL {
+		s.sweepLocked(now)
+		s.lastSweep = now
+	}
 	st, ok := s.scopes[scope]
+	if ok && now.Sub(st.lastSeen) > s.p.IdleTTL {
+		delete(s.scopes, scope)
+		s.pruneBaselineLocked(scope.AgentID)
+		ok = false
+	}
 	if ok && s.p.TaintTTL > 0 && now.Sub(st.lastSeen) > s.p.TaintTTL {
 		ok = false // idle scope expired: start clean
 	}
 	if !ok {
+		if len(s.scopes) >= s.p.MaxScopes {
+			s.sweepLocked(now)
+			s.lastSweep = now
+			s.evictOldestLocked(len(s.scopes) - s.p.MaxScopes + 1)
+		}
 		st = &state{
 			values: map[[32]byte]core.Class{}, fps: map[uint64]fpEntry{}, sent: map[string]int{},
 			trust: s.initialTrust(scope.AgentID), winStart: now,
@@ -100,6 +125,61 @@ func (s *Store) get(scope core.Scope) *state {
 	}
 	st.lastSeen = now
 	return st
+}
+
+// sweepLocked drops scopes idle past IdleTTL and any baselines no longer referenced by a live scope.
+func (s *Store) sweepLocked(now time.Time) {
+	for sc, st := range s.scopes {
+		if now.Sub(st.lastSeen) > s.p.IdleTTL {
+			delete(s.scopes, sc)
+		}
+	}
+	if len(s.baselines) == 0 {
+		return
+	}
+	live := make(map[string]struct{}, len(s.scopes))
+	for sc := range s.scopes {
+		live[sc.AgentID] = struct{}{}
+	}
+	for agent := range s.baselines {
+		if _, ok := live[agent]; !ok {
+			delete(s.baselines, agent)
+		}
+	}
+}
+
+// evictOldestLocked removes up to n of the least recently seen scopes and their orphaned baselines.
+func (s *Store) evictOldestLocked(n int) {
+	if n <= 0 {
+		return
+	}
+	for range n {
+		if len(s.scopes) == 0 {
+			return
+		}
+		var oldestScope core.Scope
+		var oldestSeen time.Time
+		first := true
+		for sc, st := range s.scopes {
+			if first || st.lastSeen.Before(oldestSeen) ||
+				(st.lastSeen.Equal(oldestSeen) && (sc.AgentID < oldestScope.AgentID ||
+					(sc.AgentID == oldestScope.AgentID && sc.Key < oldestScope.Key))) {
+				oldestScope, oldestSeen, first = sc, st.lastSeen, false
+			}
+		}
+		delete(s.scopes, oldestScope)
+		s.pruneBaselineLocked(oldestScope.AgentID)
+	}
+}
+
+// pruneBaselineLocked removes agent's baseline once no live scope belongs to that agent.
+func (s *Store) pruneBaselineLocked(agent string) {
+	for sc := range s.scopes {
+		if sc.AgentID == agent {
+			return
+		}
+	}
+	delete(s.baselines, agent)
 }
 
 // initialTrust is the prior, lowered to the principal-wide baseline when that baseline is worse (DECISIONS §5).

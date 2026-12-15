@@ -319,3 +319,61 @@ func TestLiveReloadUnderLoad(t *testing.T) {
 		t.Fatalf("reload p99 %s >= 50ms target", p99)
 	}
 }
+
+// TestStorePollerReloadsOnKeyringOnlyChange: editing only the policy keyring (without touching the bundle file or
+// sending SIGHUP) must trigger a poll reload.
+func TestStorePollerReloadsOnKeyringOnlyChange(t *testing.T) {
+	dir := t.TempDir()
+	pub, priv, err := policy.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub2, _, err := policy.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	krBytes, _ := policy.MarshalKeyring(map[string]ed25519.PublicKey{"k1": pub})
+	krPath := filepath.Join(dir, "keyring.json")
+	if err := os.WriteFile(krPath, krBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	polPath := filepath.Join(dir, "bundle.dsse.json")
+	signBundleToFile(t, polPath, []byte(minimalValidYAML()), "k1", priv)
+
+	reloaded := make(chan core.PolicyReloadRecord, 8)
+	store, _, err := policy.NewStore(policy.StoreConfig{
+		Path:         polPath,
+		PubkeyPath:   krPath,
+		PollInterval: 15 * time.Millisecond,
+		OnReload:     func(r core.PolicyReloadRecord) { reloaded <- r },
+	})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	<-reloaded // drain startup
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- store.Watch(ctx, make(chan os.Signal)) }()
+
+	// Change only the keyring file: add a second key.
+	krBytes2, _ := policy.MarshalKeyring(map[string]ed25519.PublicKey{"k1": pub, "k2": pub2})
+	if err := os.WriteFile(krPath, krBytes2, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-reloaded:
+		if r.Trigger != policy.TriggerPoll {
+			t.Fatalf("keyring-only edit trigger = %q, want %q", r.Trigger, policy.TriggerPoll)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for keyring-only poll reload")
+	}
+	if store.Current().BundleVersion != 1 {
+		t.Fatalf("active bundle version changed to %d", store.Current().BundleVersion)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}

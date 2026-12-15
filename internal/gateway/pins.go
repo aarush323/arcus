@@ -336,12 +336,16 @@ func (p *PinSet) PinInstructions(text string, snap *policy.Snapshot) instruction
 	approved := approvedHash != "" && approvedHash == h
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	requireSigned := snap != nil && (snap.Global.RequireSignedPins || snap.Pins.Instructions != "")
 	switch {
 	case p.instrHash == "":
-		p.instrHash = h
-		if approved {
-			p.instrDrift = false
+		if requireSigned && !approved {
+			// Signed pins are configured for instructions: an unapproved first observation is not pinned (ARC-07).
+			p.instrDrift = true
+			return instrDrifted
 		}
+		p.instrHash = h
+		p.instrDrift = false
 		return instrPinned
 	case p.instrHash == h:
 		p.instrDrift = false

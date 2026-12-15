@@ -98,10 +98,11 @@ func TestKeyFilesReadsTheConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := c.KeyFiles()
-	if len(files) != 2 || files[0].Setting != "ZT_AUDIT_KEY_PATH" || files[1].Setting != "ZT_POLICY_PUBKEY_PATH" {
-		t.Fatalf("key files = %+v, want the audit key and the policy keyring", files)
+	if len(files) != 3 || files[0].Setting != "ZT_AUDIT_KEY_PATH" || files[1].Setting != "ZT_POLICY_PUBKEY_PATH" ||
+		files[2].Setting != "ZT_JWKS_PATH" {
+		t.Fatalf("key files = %+v, want the audit key, policy keyring and JWKS", files)
 	}
-	if !files[0].Secret || files[1].Secret {
+	if !files[0].Secret || files[1].Secret || files[2].Secret {
 		t.Fatalf("secrecy flags = %+v, want only the audit key marked secret", files)
 	}
 
@@ -112,8 +113,136 @@ func TestKeyFilesReadsTheConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	files = c.KeyFiles()
-	if len(files) != 3 || files[2].Setting != "ZT_TLS_KEY_PATH" || !files[2].Secret {
-		t.Fatalf("key files = %+v, want the TLS key last and marked secret", files)
+	if len(files) != 5 {
+		t.Fatalf("key files = %+v, want 5 entries", files)
+	}
+	bySetting := map[string]KeyFile{}
+	for _, f := range files {
+		bySetting[f.Setting] = f
+	}
+	if f := bySetting["ZT_TLS_KEY_PATH"]; !f.Secret {
+		t.Fatalf("TLS key not marked secret: %+v", f)
+	}
+	if f, ok := bySetting["ZT_TLS_CERT_PATH"]; !ok || f.Secret {
+		t.Fatalf("TLS cert missing or marked secret: %+v", f)
+	}
+}
+
+// TestKeyFilesIncludesUpstreamTokens verifies upstream bearer credentials and per-agent token files are checked
+// as secrets, and non-token files in the token directory are ignored.
+func TestKeyFilesIncludesUpstreamTokens(t *testing.T) {
+	dir := t.TempDir()
+	tokDir := filepath.Join(dir, "tokens")
+	if err := os.MkdirAll(tokDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tokDir, "finance.token"), []byte("t\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tokDir, "notes.txt"), []byte("n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sharedTok := filepath.Join(dir, "upstream.token")
+	if err := os.WriteFile(sharedTok, []byte("s\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := minimal()
+	m["ZT_UPSTREAM_TOKEN_PATH"] = sharedTok
+	m["ZT_UPSTREAM_TOKEN_DIR"] = tokDir
+	c, err := Load(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := c.KeyFiles()
+	var sawShared, sawAgent bool
+	for _, f := range files {
+		switch f.Setting {
+		case "ZT_UPSTREAM_TOKEN_PATH":
+			if f.Path != sharedTok || !f.Secret {
+				t.Fatalf("shared token entry = %+v", f)
+			}
+			sawShared = true
+		case "ZT_UPSTREAM_TOKEN_DIR":
+			if !f.Secret || filepath.Base(f.Path) != "finance.token" {
+				t.Fatalf("token dir entry = %+v, want only finance.token marked secret", f)
+			}
+			sawAgent = true
+		}
+	}
+	if !sawShared || !sawAgent {
+		t.Fatalf("key files = %+v, want shared and per-agent token entries", files)
+	}
+}
+
+// TestKeyFilesRejectsBadTrustAnchorAndTokenModes verifies JWKS/TLS cert are refused when group/world-writable and
+// upstream token files are refused when group/world-readable.
+func TestKeyFilesRejectsBadTrustAnchorAndTokenModes(t *testing.T) {
+	dir := t.TempDir()
+	auditKey := filepath.Join(dir, "audit.key")
+	jwks := filepath.Join(dir, "jwks.json")
+	tlsCert := filepath.Join(dir, "tls.crt")
+	tlsKey := filepath.Join(dir, "tls.key")
+	sharedTok := filepath.Join(dir, "upstream.token")
+	tokDir := filepath.Join(dir, "tokens")
+	if err := os.MkdirAll(tokDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	agentTok := filepath.Join(tokDir, "finance.token")
+	for _, p := range []string{auditKey, tlsKey} {
+		if err := os.WriteFile(p, []byte("k\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{jwks, tlsCert} {
+		if err := os.WriteFile(p, []byte("pub\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, 0o666); err != nil { // #nosec G302 -- the test sets the refusing mode on purpose
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{sharedTok, agentTok} {
+		if err := os.WriteFile(p, []byte("secret\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, 0o644); err != nil { // #nosec G302 -- the test sets the refusing mode on purpose
+			t.Fatal(err)
+		}
+	}
+	c := &Config{
+		Proxy: Proxy{
+			UpstreamTokenPath: sharedTok,
+			UpstreamTokenDir:  tokDir,
+			TLSCertPath:       tlsCert,
+			TLSKeyPath:        tlsKey,
+		},
+		Identity: Identity{JWKSPath: jwks},
+		Policy:   Policy{PubkeyPath: ""},
+		Audit:    Audit{KeyPath: auditKey},
+	}
+	err := CheckKeyModes(c.KeyFiles())
+	if err == nil {
+		t.Fatal("bad trust-anchor and token modes accepted")
+	}
+	for _, want := range []string{"ZT_JWKS_PATH", "ZT_TLS_CERT_PATH", "ZT_UPSTREAM_TOKEN_PATH", "ZT_UPSTREAM_TOKEN_DIR"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not name %s: %v", want, err)
+		}
+	}
+
+	// Fix the modes: 0644 is fine for trust anchors, 0600 is required for token secrets.
+	for _, p := range []string{jwks, tlsCert} {
+		if err := os.Chmod(p, 0o644); err != nil { // #nosec G302 -- the allowed mode under test
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{sharedTok, agentTok} {
+		if err := os.Chmod(p, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := CheckKeyModes(c.KeyFiles()); err != nil {
+		t.Fatalf("valid modes refused: %v", err)
 	}
 }
 

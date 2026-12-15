@@ -88,7 +88,7 @@ func (e *Engine) Request(ctx context.Context, args jsontext.Value, dc Context) (
 	}
 	// TM-01 P1: score high-risk argument leaves (write/external/admin tools or external sinks) through the
 	// embedding head and budgeted/fair-queued classifier, skipping if a Hard signal already fired.
-	highRisk := (dc.Tool != nil && dc.Tool.Effect >= core.EffectWrite) || out.External
+	highRisk := (dc.Tool != nil && dc.Tool.Effect != core.EffectRead) || out.External
 	if highRisk && len(free) > 0 && !hasHardSignal(out.Signals) {
 		e.requestML(ctx, free, structScores, dc, &out)
 	}
@@ -124,7 +124,8 @@ func (e *Engine) Request(ctx context.Context, args jsontext.Value, dc Context) (
 		out.Signals = append(out.Signals, escalationSignals(free, dc)...)
 	}
 	if ex.Truncated {
-		out.Signals = append(out.Signals, core.Signal{ID: "scan_truncated", Family: core.FamilyAvailability, PValue: 1, Rule: "fields/caps"})
+		out.Signals = append(out.Signals, core.Signal{ID: "availability.scan_truncated", Family: core.FamilyAvailability,
+			Score: 1, PValue: 1, Hard: true, Rule: "fields/caps"})
 	}
 	for c := range classes {
 		out.CarriedClasses = append(out.CarriedClasses, c)

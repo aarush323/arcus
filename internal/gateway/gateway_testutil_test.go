@@ -38,6 +38,7 @@ type testUpstream struct {
 	resp      jsontext.Value
 	sessionID string   // Mcp-Session-Id the upstream returns from initialize
 	pages     []string // successive tools/list answers, so a paged walk can be exercised
+	notified  []*jsonrpc.Message
 }
 
 func (u *testUpstream) Send(_ context.Context, req UpstreamRequest, _ func(*jsonrpc.Message) error) (UpstreamResponse, error) {
@@ -56,8 +57,18 @@ func (u *testUpstream) Send(_ context.Context, req UpstreamRequest, _ func(*json
 	return UpstreamResponse{Msg: &jsonrpc.Message{Kind: jsonrpc.KindResult, ID: req.Msg.ID, Result: resp}, SessionID: session}, nil
 }
 
-func (u *testUpstream) Notify(context.Context, core.Principal, core.Era, string, *jsonrpc.Message) error {
+func (u *testUpstream) Notify(_ context.Context, _ core.Principal, _ core.Era, _ string, n *jsonrpc.Message) error {
+	u.mu.Lock()
+	u.notified = append(u.notified, n)
+	u.mu.Unlock()
 	return nil
+}
+
+// notifications returns the user notifications forwarded upstream.
+func (u *testUpstream) notifications() []*jsonrpc.Message {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]*jsonrpc.Message(nil), u.notified...)
 }
 
 func (u *testUpstream) CloseSession(context.Context, core.Principal, string) error { return nil }

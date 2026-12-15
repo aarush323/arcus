@@ -53,6 +53,8 @@ type Store struct {
 	ringLen         int
 	lastStat        fileStatKey
 	hasLastStat     bool
+	lastPubStat     fileStatKey
+	hasLastPubStat  bool
 	lastFileSHA256  [32]byte
 	hasLastFileHash bool
 }
@@ -115,13 +117,15 @@ func (s *Store) Reload(trigger string) (core.PolicyReloadRecord, error) {
 
 	var keyring map[string]ed25519.PublicKey
 	if s.cfg.PubkeyPath != "" {
-		kraw, _, kerr := readCappedFile(s.cfg.PubkeyPath, MaxBundleBytes)
+		kraw, kfi, kerr := readCappedFile(s.cfg.PubkeyPath, MaxBundleBytes)
 		if kerr != nil {
 			err := fmt.Errorf("read policy keyring %q: %w", s.cfg.PubkeyPath, kerr)
 			rec := s.failRecord(trigger, start, "", 0, "", err)
 			s.notify(rec)
 			return rec, err
 		}
+		s.lastPubStat = statKeyOf(kfi)
+		s.hasLastPubStat = true
 		keyring, kerr = ParseKeyring(kraw)
 		if kerr != nil {
 			err := fmt.Errorf("parse policy keyring %q: %w", s.cfg.PubkeyPath, kerr)
@@ -357,10 +361,27 @@ func (s *Store) pollOnce() {
 	}
 	key := statKeyOf(fi)
 
+	var pubKey fileStatKey
+	hasPub := s.cfg.PubkeyPath != ""
+	if hasPub {
+		pfi, err := os.Stat(s.cfg.PubkeyPath)
+		if err != nil {
+			return
+		}
+		pubKey = statKeyOf(pfi)
+	}
+
 	s.mu.Lock()
 	unchanged := s.hasLastStat && s.lastStat == key
+	pubUnchanged := !hasPub || (s.hasLastPubStat && s.lastPubStat == pubKey)
 	s.mu.Unlock()
+	if unchanged && pubUnchanged {
+		return
+	}
+
 	if unchanged {
+		// A keyring-only edit must reload even though the bundle file did not move.
+		_, _ = s.Reload(TriggerPoll)
 		return
 	}
 
@@ -377,7 +398,7 @@ func (s *Store) pollOnce() {
 		s.hasLastStat = true
 	}
 	s.mu.Unlock()
-	if sameHash {
+	if sameHash && pubUnchanged {
 		return
 	}
 

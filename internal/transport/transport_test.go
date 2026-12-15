@@ -4,6 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json/jsontext"
 	"io"
 	"net"
@@ -15,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aarush323/zscalerthon/internal/core"
 	"github.com/aarush323/zscalerthon/internal/gateway"
 	"github.com/aarush323/zscalerthon/internal/jsonrpc"
 	"github.com/aarush323/zscalerthon/internal/mcp"
@@ -423,6 +428,33 @@ func TestAdminServer(t *testing.T) {
 	srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("zt_calls_total")) {
 		t.Fatalf("/metrics = %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHTTPServer_ClientCertThumbprintContext(t *testing.T) {
+	var gotThumb string
+	h := NewHTTPServer(HTTPConfig{}, handlerFunc(func(ctx context.Context, _ gateway.Inbound, _ gateway.Responder) {
+		gotThumb = core.ClientCertThumbprint(ctx)
+	}))
+	body := `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+	makeReq := func() *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "http://broker.local/mcp", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		return r
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, makeReq())
+	if gotThumb != "" {
+		t.Fatalf("plaintext request carried cert thumbprint %q", gotThumb)
+	}
+	rawCert := []byte("verified-client-cert-der-bytes")
+	req := makeReq()
+	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{Raw: rawCert}}}
+	sum := sha256.Sum256(rawCert)
+	want := base64.RawURLEncoding.EncodeToString(sum[:])
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if gotThumb != want {
+		t.Fatalf("client cert thumbprint = %q, want %q", gotThumb, want)
 	}
 }
 

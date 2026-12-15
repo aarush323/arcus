@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 )
 
 // KeyFile is one file of key material the broker loads, paired with the setting that named it so an error can tell
@@ -14,9 +16,10 @@ type KeyFile struct {
 	Secret  bool // a private key: never allowed to be readable by the group or by other users
 }
 
-// KeyFiles lists the key material the broker depends on at startup: the audit signing key (AUDIT D4), the policy
-// verification keyring (POLICY §7.3) and the downstream TLS private key when a deployment terminates TLS at the
-// broker (PROXY D12).
+// KeyFiles lists the key material and trusted verification material the broker depends on at startup: the audit
+// signing key (AUDIT D4), the policy verification keyring (POLICY §7.3), the JWKS trust anchor (PROXY D7), the
+// downstream TLS certificate/key pair when a deployment terminates TLS at the broker (PROXY D12), and the upstream
+// bearer credentials (ZT_UPSTREAM_TOKEN_PATH and per-agent files in ZT_UPSTREAM_TOKEN_DIR).
 func (c *Config) KeyFiles() []KeyFile {
 	files := []KeyFile{{Setting: "ZT_AUDIT_KEY_PATH", Path: c.Audit.KeyPath, Secret: true}}
 	if c.Policy.PubkeyPath != "" {
@@ -24,6 +27,30 @@ func (c *Config) KeyFiles() []KeyFile {
 	}
 	if c.Proxy.TLSKeyPath != "" {
 		files = append(files, KeyFile{Setting: "ZT_TLS_KEY_PATH", Path: c.Proxy.TLSKeyPath, Secret: true})
+	}
+	if c.Identity.JWKSPath != "" {
+		files = append(files, KeyFile{Setting: "ZT_JWKS_PATH", Path: c.Identity.JWKSPath})
+	}
+	if c.Proxy.TLSCertPath != "" {
+		files = append(files, KeyFile{Setting: "ZT_TLS_CERT_PATH", Path: c.Proxy.TLSCertPath})
+	}
+	if c.Proxy.UpstreamTokenPath != "" {
+		files = append(files, KeyFile{Setting: "ZT_UPSTREAM_TOKEN_PATH", Path: c.Proxy.UpstreamTokenPath, Secret: true})
+	}
+	if c.Proxy.UpstreamTokenDir != "" {
+		entries, err := os.ReadDir(c.Proxy.UpstreamTokenDir)
+		if err == nil {
+			for _, entry := range entries {
+				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".token") {
+					continue
+				}
+				files = append(files, KeyFile{
+					Setting: "ZT_UPSTREAM_TOKEN_DIR",
+					Path:    filepath.Join(c.Proxy.UpstreamTokenDir, entry.Name()),
+					Secret:  true,
+				})
+			}
+		}
 	}
 	return files
 }

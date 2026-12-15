@@ -70,6 +70,7 @@ type MultiClient struct {
 // agentUpstream is one agent's upstream client and its last-use time.
 type agentUpstream struct {
 	client   *HTTPClient
+	token    string // credential the cached client was built with
 	lastUsed time.Time
 	// owned marks a fallback client created when the map was full; it is closed right after the request.
 	owned bool
@@ -138,6 +139,20 @@ func (m *MultiClient) clientFor(agentID string) (*HTTPClient, bool, error) {
 	m.sweepLocked()
 	if a, ok := m.agents[agentID]; ok {
 		a.lastUsed = m.now()
+		if a.token != token {
+			client, err := m.build(agentID, token)
+			if err != nil {
+				m.mu.Unlock()
+				return nil, false, err
+			}
+			old := a.client
+			a.client = client
+			a.token = token
+			m.mu.Unlock()
+			old.CloseIdleConnections()
+			m.log.Debug("per-agent upstream client rotated credential", "agent", agentID)
+			return client, false, nil
+		}
 		client, owned := a.client, a.owned
 		m.mu.Unlock()
 		return client, owned, nil
@@ -149,7 +164,7 @@ func (m *MultiClient) clientFor(agentID string) (*HTTPClient, bool, error) {
 		client, err := m.build(agentID, token)
 		return client, true, err
 	}
-	a := &agentUpstream{lastUsed: m.now()}
+	a := &agentUpstream{lastUsed: m.now(), token: token}
 	client, err := m.build(agentID, token)
 	if err != nil {
 		m.mu.Unlock()

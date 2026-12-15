@@ -26,6 +26,7 @@ import (
 	"golang.org/x/mod/sumdb/tlog"
 
 	"github.com/aarush323/zscalerthon/internal/audit"
+	"github.com/aarush323/zscalerthon/internal/config"
 )
 
 // Server holds the witness signing key, trusted broker verifiers, and append-only state.
@@ -44,6 +45,12 @@ type Server struct {
 func NewServer(keyPath, brokerPubkeyPath, statePath string, logger *slog.Logger) (*Server, error) {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if err := config.CheckKeyModes([]config.KeyFile{
+		{Setting: "--key", Path: keyPath, Secret: true},
+		{Setting: "--broker-pubkey", Path: brokerPubkeyPath},
+	}); err != nil {
+		return nil, err
 	}
 	signer, err := audit.LoadSigner(keyPath)
 	if err != nil {

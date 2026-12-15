@@ -4,6 +4,8 @@ package transport
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"io"
 	"log/slog"
@@ -15,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aarush323/zscalerthon/internal/core"
 	"github.com/aarush323/zscalerthon/internal/gateway"
 	"github.com/aarush323/zscalerthon/internal/jsonrpc"
 	"github.com/aarush323/zscalerthon/internal/mcp"
@@ -120,6 +123,12 @@ func (s *HTTPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSONRPCError(w, http.StatusInternalServerError, jsonrpc.ID{}, jsonrpc.NewError(jsonrpc.CodeInternalError, "internal error"))
 		}
 	}()
+
+	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+		sum := sha256.Sum256(r.TLS.PeerCertificates[0].Raw)
+		thumb := base64.RawURLEncoding.EncodeToString(sum[:])
+		r = r.WithContext(core.WithClientCertThumbprint(r.Context(), thumb))
+	}
 
 	if r.URL.Path != s.cfg.Endpoint {
 		http.NotFound(w, r)

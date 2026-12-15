@@ -13,12 +13,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/aarush323/zscalerthon/internal/config"
+	"github.com/aarush323/zscalerthon/internal/core"
 	"github.com/aarush323/zscalerthon/internal/gateway"
 )
 
@@ -394,6 +396,203 @@ func TestVerifier_ReplayModes(t *testing.T) {
 	tok4 := mintToken(t, jwt.SigningMethodEdDSA, tk.edPriv, map[string]any{"typ": "at+jwt", "kid": "ed-1"}, c4)
 	if _, err := vSingle.Verify(context.Background(), tok4, later); err != nil {
 		t.Fatalf("expected expired entries evicted, got %v", err)
+	}
+}
+
+func TestVerifier_SingleUseRejectsReplayDuringSkew(t *testing.T) {
+	tk := makeTestKeys(t)
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	cfg := baseConfig()
+	cfg.ReplayMode = ReplaySingleUse
+	v, err := NewVerifier(cfg, tk.keySet)
+	if err != nil {
+		t.Fatalf("NewVerifier: %v", err)
+	}
+	c := validClaims(now)
+	c["exp"] = now.Add(10 * time.Second).Unix()
+	tok := mintToken(t, jwt.SigningMethodEdDSA, tk.edPriv, map[string]any{"typ": "at+jwt", "kid": "ed-1"}, c)
+	if _, err := v.Verify(context.Background(), tok, now); err != nil {
+		t.Fatalf("first verify: %v", err)
+	}
+	// exp+15s is inside the 30s JWT leeway, but the single_use replay entry must still be live.
+	replayAt := now.Add(25 * time.Second)
+	if _, err := v.Verify(context.Background(), tok, replayAt); !errors.Is(err, gateway.ErrIdentity) {
+		t.Fatalf("expected replay rejection during skew window, got %v", err)
+	}
+}
+
+func TestVerifier_ClientCertCnfConstraint(t *testing.T) {
+	tk := makeTestKeys(t)
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	thumb := "rfc8705-x5t-s256-thumbprint"
+	tokWithCnf := func(cnf any) string {
+		c := validClaims(now)
+		if cnf != nil {
+			c["cnf"] = cnf
+		}
+		return mintToken(t, jwt.SigningMethodEdDSA, tk.edPriv, map[string]any{"typ": "at+jwt", "kid": "ed-1"}, c)
+	}
+	v, err := NewVerifier(baseConfig(), tk.keySet)
+	if err != nil {
+		t.Fatalf("NewVerifier: %v", err)
+	}
+	matchCtx := core.WithClientCertThumbprint(context.Background(), thumb)
+	if _, err := v.Verify(matchCtx, tokWithCnf(map[string]any{"x5t#S256": thumb}), now); err != nil {
+		t.Fatalf("matching cnf.x5t#S256 rejected: %v", err)
+	}
+	mismatchCtx := core.WithClientCertThumbprint(context.Background(), "other-thumbprint")
+	if _, err := v.Verify(mismatchCtx, tokWithCnf(map[string]any{"x5t#S256": thumb}), now); !errors.Is(err, gateway.ErrIdentity) {
+		t.Fatalf("mismatched client cert accepted: %v", err)
+	}
+	if _, err := v.Verify(context.Background(), tokWithCnf(map[string]any{"x5t#S256": thumb}), now); !errors.Is(err, gateway.ErrIdentity) {
+		t.Fatalf("missing client cert accepted: %v", err)
+	}
+	if _, err := v.Verify(matchCtx, tokWithCnf("not-an-object"), now); !errors.Is(err, gateway.ErrIdentity) {
+		t.Fatalf("malformed cnf accepted: %v", err)
+	}
+	if _, err := v.Verify(matchCtx, tokWithCnf(map[string]any{"jkt": "other"}), now); !errors.Is(err, gateway.ErrIdentity) {
+		t.Fatalf("cnf without x5t#S256 accepted: %v", err)
+	}
+
+	cfgReq := baseConfig()
+	cfgReq.RequireClientCert = true
+	vReq, err := NewVerifier(cfgReq, tk.keySet)
+	if err != nil {
+		t.Fatalf("NewVerifier require cnf: %v", err)
+	}
+	if _, err := vReq.Verify(matchCtx, tokWithCnf(nil), now); !errors.Is(err, gateway.ErrIdentity) {
+		t.Fatalf("token without cnf accepted when RequireClientCert=true: %v", err)
+	}
+	if _, err := vReq.Verify(matchCtx, tokWithCnf(map[string]any{"x5t#S256": thumb}), now); err != nil {
+		t.Fatalf("required cnf with matching cert rejected: %v", err)
+	}
+}
+
+func writeEdJWKS(t *testing.T, path, kid string, pub ed25519.PublicKey) {
+	t.Helper()
+	doc := jwksDocument{Keys: []jwkEntry{{
+		Kty: "OKP", Kid: kid, Alg: AlgEdDSA, Crv: "Ed25519",
+		X: base64.RawURLEncoding.EncodeToString(pub),
+	}}}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal jwks: %v", err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatalf("write jwks: %v", err)
+	}
+}
+
+func TestVerifier_ReloadRetiresRemovedKeyAndPreservesOnMalformed(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "jwks.json")
+	pub1, priv1, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub2, priv2, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeEdJWKS(t, path, "ed-1", pub1)
+	cfg := baseConfig()
+	cfg.JWKSPath = path
+	v, err := NewVerifierFromConfig(cfg)
+	if err != nil {
+		t.Fatalf("NewVerifierFromConfig: %v", err)
+	}
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	tok1 := mintToken(t, jwt.SigningMethodEdDSA, priv1, map[string]any{"typ": "at+jwt", "kid": "ed-1"}, validClaims(now))
+	if _, err := v.Verify(context.Background(), tok1, now); err != nil {
+		t.Fatalf("verify ed-1 before rotation: %v", err)
+	}
+
+	writeEdJWKS(t, path, "ed-2", pub2)
+	count, err := v.Reload()
+	if err != nil || count != 1 {
+		t.Fatalf("Reload: count=%d err=%v", count, err)
+	}
+	if _, err := v.Verify(context.Background(), tok1, now); !errors.Is(err, gateway.ErrIdentity) {
+		t.Fatalf("retired kid accepted after reload: %v", err)
+	}
+	tok2 := mintToken(t, jwt.SigningMethodEdDSA, priv2, map[string]any{"typ": "at+jwt", "kid": "ed-2"}, validClaims(now))
+	if _, err := v.Verify(context.Background(), tok2, now); err != nil {
+		t.Fatalf("verify ed-2 after rotation: %v", err)
+	}
+
+	if err := os.WriteFile(path, []byte("{malformed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Reload(); err == nil {
+		t.Fatal("malformed JWKS accepted")
+	}
+	if _, err := v.Verify(context.Background(), tok2, now); err != nil {
+		t.Fatalf("active keys clobbered by malformed reload: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(`{"keys":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Reload(); err == nil {
+		t.Fatal("empty JWKS accepted")
+	}
+	if _, err := v.Verify(context.Background(), tok2, now); err != nil {
+		t.Fatalf("active keys clobbered by empty reload: %v", err)
+	}
+}
+
+func TestVerifier_WatchReloadsOnSIGHUP(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "jwks.json")
+	pub1, priv1, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub2, priv2, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeEdJWKS(t, path, "ed-1", pub1)
+	cfg := baseConfig()
+	cfg.JWKSPath = path
+	v, err := NewVerifierFromConfig(cfg)
+	if err != nil {
+		t.Fatalf("NewVerifierFromConfig: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sighup := make(chan os.Signal, 1)
+	reloaded := make(chan error, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- v.Watch(ctx, 0, sighup, func(count int, err error) {
+			if err == nil && count != 1 {
+				err = errors.New("unexpected key count")
+			}
+			reloaded <- err
+		})
+	}()
+	writeEdJWKS(t, path, "ed-2", pub2)
+	sighup <- syscall.SIGHUP
+	select {
+	case err := <-reloaded:
+		if err != nil {
+			t.Fatalf("watch reload: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for JWKS reload")
+	}
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	oldTok := mintToken(t, jwt.SigningMethodEdDSA, priv1, map[string]any{"typ": "at+jwt", "kid": "ed-1"}, validClaims(now))
+	if _, err := v.Verify(context.Background(), oldTok, now); !errors.Is(err, gateway.ErrIdentity) {
+		t.Fatalf("retired kid accepted: %v", err)
+	}
+	newTok := mintToken(t, jwt.SigningMethodEdDSA, priv2, map[string]any{"typ": "at+jwt", "kid": "ed-2"}, validClaims(now))
+	if _, err := v.Verify(context.Background(), newTok, now); err != nil {
+		t.Fatalf("new kid rejected: %v", err)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch return = %v, want context.Canceled", err)
 	}
 }
 

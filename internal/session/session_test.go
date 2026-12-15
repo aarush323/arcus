@@ -101,6 +101,109 @@ func TestTrustGainCapAndBaseline(t *testing.T) {
 	}
 }
 
+func TestStoreIdleEvictsScopesAndBaselines(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}
+	s := New(Params{TaintTTL: time.Hour, UntrustedTTL: time.Hour, UntrustedCleanCalls: 10,
+		PriorAlpha: 9, PriorBeta: 1, Forget: 0.98, IdleTTL: 10 * time.Minute}, c.now)
+	sc1 := core.Scope{AgentID: "finance", Key: "task-1"}
+	sc2 := core.Scope{AgentID: "hr", Key: "task-2"}
+	s.Apply(sc1, core.SessionDelta{TrustBeta: 6})
+	s.Apply(sc2, core.SessionDelta{TrustBeta: 6})
+	c.add(11 * time.Minute)
+	sc3 := core.Scope{AgentID: "legal", Key: "task-3"}
+	s.Apply(sc3, core.SessionDelta{CleanCall: true})
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.scopes[sc1]; ok {
+		t.Fatal("idle scope finance/task-1 not evicted")
+	}
+	if _, ok := s.scopes[sc2]; ok {
+		t.Fatal("idle scope hr/task-2 not evicted")
+	}
+	if _, ok := s.scopes[sc3]; !ok {
+		t.Fatal("live scope legal/task-3 missing")
+	}
+	if _, ok := s.baselines["finance"]; ok {
+		t.Fatal("baseline for evicted finance scope retained")
+	}
+	if _, ok := s.baselines["hr"]; ok {
+		t.Fatal("baseline for evicted hr scope retained")
+	}
+}
+
+func TestStoreMaxScopesBoundsScopesAndBaselines(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}
+	s := New(Params{TaintTTL: time.Hour, UntrustedTTL: time.Hour, UntrustedCleanCalls: 10,
+		PriorAlpha: 9, PriorBeta: 1, Forget: 0.98, MaxScopes: 2, IdleTTL: time.Hour}, c.now)
+	a := core.Scope{AgentID: "finance", Key: "task-1"}
+	b := core.Scope{AgentID: "hr", Key: "task-2"}
+	d := core.Scope{AgentID: "legal", Key: "task-3"}
+	s.Apply(a, core.SessionDelta{TrustBeta: 6})
+	c.add(time.Second)
+	s.Apply(b, core.SessionDelta{TrustBeta: 6})
+	c.add(time.Second)
+	s.Apply(d, core.SessionDelta{TrustBeta: 6})
+
+	s.mu.Lock()
+	if len(s.scopes) != 2 || len(s.baselines) != 2 {
+		s.mu.Unlock()
+		t.Fatalf("scopes=%d baselines=%d, want both capped at 2", len(s.scopes), len(s.baselines))
+	}
+	if _, ok := s.scopes[a]; ok {
+		s.mu.Unlock()
+		t.Fatal("oldest scope finance/task-1 not evicted")
+	}
+	if _, ok := s.scopes[b]; !ok {
+		s.mu.Unlock()
+		t.Fatal("second scope hr/task-2 should remain")
+	}
+	if _, ok := s.scopes[d]; !ok {
+		s.mu.Unlock()
+		t.Fatal("newest scope legal/task-3 missing")
+	}
+	if _, ok := s.baselines["finance"]; ok {
+		s.mu.Unlock()
+		t.Fatal("orphaned finance baseline retained")
+	}
+	if _, ok := s.baselines["hr"]; !ok {
+		s.mu.Unlock()
+		t.Fatal("live hr baseline missing")
+	}
+	s.mu.Unlock()
+
+	// Two live scopes of the same agent keep one shared baseline until the last scope is evicted.
+	c2 := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}
+	s2 := New(Params{TaintTTL: time.Hour, UntrustedTTL: time.Hour, PriorAlpha: 9, PriorBeta: 1, Forget: 0.98,
+		MaxScopes: 2, IdleTTL: time.Hour}, c2.now)
+	x := core.Scope{AgentID: "finance", Key: "task-x"}
+	y := core.Scope{AgentID: "finance", Key: "task-y"}
+	z := core.Scope{AgentID: "finance", Key: "task-z"}
+	s2.Apply(x, core.SessionDelta{TrustBeta: 6})
+	c2.add(time.Second)
+	s2.Apply(y, core.SessionDelta{TrustAlpha: 1})
+	c2.add(time.Second)
+	s2.Apply(z, core.SessionDelta{TrustAlpha: 1})
+	s2.mu.Lock()
+	defer s2.mu.Unlock()
+	if len(s2.scopes) != 2 || len(s2.baselines) != 1 {
+		t.Fatalf("scopes=%d baselines=%d, want 2 scopes and 1 shared baseline", len(s2.scopes), len(s2.baselines))
+	}
+	if _, ok := s2.baselines["finance"]; !ok {
+		t.Fatal("shared baseline deleted while same-agent scopes remain")
+	}
+}
+
+func TestStoreDefaultsBounds(t *testing.T) {
+	s := New(Params{TaintTTL: 30 * time.Minute, UntrustedTTL: 10 * time.Minute}, time.Now)
+	if s.p.MaxScopes != DefaultMaxScopes || s.p.MaxScopes <= 0 {
+		t.Fatalf("default MaxScopes = %d, want %d", s.p.MaxScopes, DefaultMaxScopes)
+	}
+	if s.p.IdleTTL < time.Hour || s.p.IdleTTL < 2*s.p.TaintTTL || s.p.IdleTTL < 2*s.p.UntrustedTTL {
+		t.Fatalf("default IdleTTL = %v, want >= max(2*TaintTTL, 2*UntrustedTTL, 1h)", s.p.IdleTTL)
+	}
+}
+
 func TestConcurrentUse(t *testing.T) {
 	s, _ := newStore()
 	var wg sync.WaitGroup

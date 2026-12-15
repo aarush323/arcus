@@ -35,6 +35,29 @@ func TestDefaultsFromMinimalEnv(t *testing.T) {
 	}
 }
 
+func TestTokenRequireClientCertSetting(t *testing.T) {
+	m := minimal()
+	c, err := Load(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Identity.RequireClientCert {
+		t.Fatal("ZT_TOKEN_REQUIRE_CNF should default to false")
+	}
+	m["ZT_TOKEN_REQUIRE_CNF"] = "true"
+	c, err = Load(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Identity.RequireClientCert {
+		t.Fatal("ZT_TOKEN_REQUIRE_CNF=true was not parsed")
+	}
+	m["ZT_TOKEN_REQUIRE_CNF"] = "maybe"
+	if _, err := Load(env(m)); err == nil || !strings.Contains(err.Error(), "ZT_TOKEN_REQUIRE_CNF") {
+		t.Fatalf("bad ZT_TOKEN_REQUIRE_CNF accepted: %v", err)
+	}
+}
+
 func TestApproverDefaultsToSandboxWithURL(t *testing.T) {
 	m := minimal()
 	m["ZT_APPROVER_URL"] = "http://approver:8000/approve"
@@ -58,18 +81,20 @@ func TestEveryMissingRequiredIsNamed(t *testing.T) {
 
 func TestRejectsBadValues(t *testing.T) {
 	cases := map[string]map[string]string{
-		"both upstreams":                {"ZT_UPSTREAM_CMD": `["acmesim"]`},
-		"cmd not json":                  {"ZT_UPSTREAM_URL": "", "ZT_UPSTREAM_CMD": "acmesim --stdio"},
-		"bad url scheme":                {"ZT_UPSTREAM_URL": "file:///etc/passwd"},
-		"bad duration":                  {"ZT_CALL_TIMEOUT": "soon"},
-		"timeout over budget":           {"ZT_CALL_TIMEOUT": "45s"},
-		"unknown replay mode":           {"ZT_TOKEN_REPLAY_MODE": "sometimes"},
-		"sandbox without url":           {"ZT_APPROVER": "sandbox"},
-		"unsigned without flag":         {"ZT_POLICY_PUBKEY_PATH": ""},
-		"per-agent sessions over total": {"ZT_MAX_SESSIONS": "4", "ZT_MAX_SESSIONS_PER_AGENT": "8"},
-		"session cap not a number":      {"ZT_MAX_SESSIONS": "many"},
-		"session ttl over a day":        {"ZT_SESSION_IDLE_TTL": "48h"},
-		"session ttl not a duration":    {"ZT_SESSION_IDLE_TTL": "often"},
+		"zero concurrency":               {"ZT_MAX_INFLIGHT": "0"},
+		"negative per-agent concurrency": {"ZT_MAX_INFLIGHT_PER_AGENT": "-1"},
+		"both upstreams":                 {"ZT_UPSTREAM_CMD": `["acmesim"]`},
+		"cmd not json":                   {"ZT_UPSTREAM_URL": "", "ZT_UPSTREAM_CMD": "acmesim --stdio"},
+		"bad url scheme":                 {"ZT_UPSTREAM_URL": "file:///etc/passwd"},
+		"bad duration":                   {"ZT_CALL_TIMEOUT": "soon"},
+		"timeout over budget":            {"ZT_CALL_TIMEOUT": "45s"},
+		"unknown replay mode":            {"ZT_TOKEN_REPLAY_MODE": "sometimes"},
+		"sandbox without url":            {"ZT_APPROVER": "sandbox"},
+		"unsigned without flag":          {"ZT_POLICY_PUBKEY_PATH": ""},
+		"per-agent sessions over total":  {"ZT_MAX_SESSIONS": "4", "ZT_MAX_SESSIONS_PER_AGENT": "8"},
+		"session cap not a number":       {"ZT_MAX_SESSIONS": "many"},
+		"session ttl over a day":         {"ZT_SESSION_IDLE_TTL": "48h"},
+		"session ttl not a duration":     {"ZT_SESSION_IDLE_TTL": "often"},
 	}
 	for name, over := range cases {
 		m := minimal()
