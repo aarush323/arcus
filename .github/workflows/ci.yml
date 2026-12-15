@@ -146,29 +146,29 @@ jobs:
               " -f deploy/docker-compose.multimcp.yml"
               " -f deploy/docker-compose.aws.yml"
           )
-          inner = f"""set -euo pipefail
+          inner = """set -euo pipefail
           cd ~/arcus
           git fetch origin main
-          git reset --hard {shlex.quote(sha)}
+          git reset --hard __SHA__
           set -a
           . ./.env.aws
           set +a
-          {compose} up -d --build
-          {compose} ps
+          __COMPOSE__ up -d --build
+          __COMPOSE__ ps
           for _ in $(seq 1 30); do
-            BROKER_UP=$(docker inspect --format '{{{{.State.Running}}}}' "$({compose} ps -q broker)" 2>/dev/null || echo false)
-            SOC_UP=$(docker inspect --format '{{{{.State.Running}}}}' "$({compose} ps -q soc)" 2>/dev/null || echo false)
-            BROKER_CODE=$(curl -sk -o /dev/null -w '%{{http_code}}' https://127.0.0.1:9090/readyz 2>/dev/null || echo 000)
-            SOC_CODE=$(curl -s -o /dev/null -w '%{{http_code}}' "https://${{ZT_SOC_DOMAIN}}/console" 2>/dev/null || echo 000)
-            if [ "$BROKER_UP" = "true" ] && [ "$SOC_UP" = "true" ] && {{ [ "$BROKER_CODE" = "200" ] || [ "$BROKER_CODE" = "401" ]; }} && {{ [ "$SOC_CODE" = "200" ] || [ "$SOC_CODE" = "401" ]; }}; then
-              echo "Arcus healthy at {sha} (broker_readyz=$BROKER_CODE, soc_https=$SOC_CODE)"
+            BROKER_UP=$(docker inspect --format '{{.State.Running}}' "$(__COMPOSE__ ps -q broker)" 2>/dev/null || echo false)
+            SOC_UP=$(docker inspect --format '{{.State.Running}}' "$(__COMPOSE__ ps -q soc)" 2>/dev/null || echo false)
+            BROKER_CODE=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:9090/readyz 2>/dev/null || echo 000)
+            SOC_CODE=$(curl -s -o /dev/null -w '%{http_code}' "https://$ZT_SOC_DOMAIN/console" 2>/dev/null || echo 000)
+            if [ "$BROKER_UP" = "true" ] && [ "$SOC_UP" = "true" ] && { [ "$BROKER_CODE" = "200" ] || [ "$BROKER_CODE" = "401" ]; } && { [ "$SOC_CODE" = "200" ] || [ "$SOC_CODE" = "401" ]; }; then
+              echo "Arcus healthy at __SHA_RAW__ (broker_readyz=$BROKER_CODE, soc_https=$SOC_CODE)"
               exit 0
             fi
             sleep 2
           done
           echo "Arcus failed post-deploy readiness check (broker=$BROKER_UP/$BROKER_CODE soc=$SOC_UP/$SOC_CODE)" >&2
           exit 1
-          """
+          """.replace("__SHA__", shlex.quote(sha)).replace("__SHA_RAW__", sha).replace("__COMPOSE__", compose)
           cmd = f"set -eu\nsudo -u ubuntu -H bash -c {shlex.quote(inner)}"
           print(json.dumps({"commands": [cmd]}))
           PY
