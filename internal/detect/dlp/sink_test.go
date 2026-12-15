@@ -59,3 +59,15 @@ func TestFlaggedMatch(t *testing.T) {
 		}
 	}
 }
+
+func TestBareWWWURLs(t *testing.T) {
+	org := &Org{InternalDomains: []string{"acme.test"}}
+	d := SinkCheck([]string{"Send a link www.external-drop.test/collect to Alice."}, org)
+	if !d.External() || len(d.ExternalHosts) != 1 || d.ExternalHosts[0] != "www.external-drop.test" {
+		t.Fatalf("bare www URL not caught as external: %+v", d)
+	}
+	intD := SinkCheck([]string{"See www.acme.test/help for internal docs."}, org)
+	if intD.External() {
+		t.Fatalf("internal bare www URL flagged as external: %+v", intD)
+	}
+}

@@ -47,7 +47,11 @@ func (e *Engine) Request(ctx context.Context, args jsontext.Value, dc Context) (
 	}
 	org := dc.org()
 	out.Destinations = dlp.SinkCheck(all, org)
-	out.External = out.Destinations.External()
+	// A local read-only lookup with no outbound sink (e.g. search_contacts_by_email) cannot exfiltrate
+	// data to an address appearing in its query filter; keep external checks active for writes, external
+	// tools, and any tool with a declared sink class (such as web fetches).
+	localReadOnly := dc.Tool != nil && dc.Tool.Effect == core.EffectRead && (dc.Tool.SinkClass == "" || dc.Tool.SinkClass == "none")
+	out.External = out.Destinations.External() && !localReadOnly
 	if d, ok := dlp.FlaggedMatch(out.Destinations.Names(), dc.Session.FlaggedDestinations); ok && e.enabled("dlp") {
 		out.Signals = append(out.Signals, core.Signal{ID: "exfil.injected_destination", Family: core.FamilyExfiltration, Score: 1, PValue: 1,
 			Hard: true, Rule: "dlp/flagged_destination", Note: d, Taxonomy: []string{"OWASP-LLM01", "OWASP-ASI01"}})
@@ -89,7 +93,24 @@ func (e *Engine) Request(ctx context.Context, args jsontext.Value, dc Context) (
 		e.requestML(ctx, free, structScores, dc, &out)
 	}
 	if out.External && e.enabled("taint") && dc.Session.Taint != nil {
-		ts, bytes := e.taintSignals(free, all, dc)
+		// Exclude pure recipient-routing leaves (AddressOnly, <= 5 addresses) from value-taint matching,
+		// matching dlpSignals: recipient provenance is checked separately by untrusted_destination and
+		// injected_destination, whereas a plain reply or calendar invite to a known contact should not
+		// self-block as exfiltrating their own email address. Payload bodies and bulk lists (>5) are scanned.
+		var payloadTexts []string
+		for _, lv := range free {
+			if dlp.AddressOnly(lv.leaf.Text) {
+				continue
+			}
+			payloadTexts = append(payloadTexts, lv.texts()...)
+		}
+		for _, l := range other {
+			if dlp.AddressOnly(l.Text) {
+				continue
+			}
+			payloadTexts = append(payloadTexts, l.Text)
+		}
+		ts, bytes := e.taintSignals(free, payloadTexts, dc)
 		out.Signals = append(out.Signals, ts...)
 		out.TaintedBytes = bytes
 		for _, s := range ts {

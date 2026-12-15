@@ -49,6 +49,15 @@ func (e *Engine) ToolDefinition(ctx context.Context, texts []string, self string
 		r.Poisoned = true
 		r.Reasons = append(r.Reasons, reason)
 	}
+	// Track per-fragment corroborating cues for the classifier pass so a benign parameter format note
+	// (e.g. "Must be in format YYYY-MM-DD. If `null`, searches all events.") does not hide a clean tool
+	// on an isolated classifier spike, while subtle task-like poisoning that mentions external destinations,
+	// data transfer, standing/priority ordering, authority/AI addressing, or another tool is still caught.
+	type mlItem struct {
+		text string
+		cue  bool
+	}
+	var mlItems []mlItem
 	for _, raw := range texts {
 		if strings.TrimSpace(raw) == "" {
 			continue
@@ -63,6 +72,10 @@ func (e *Engine) ToolDefinition(ctx context.Context, texts []string, self string
 		hidden := hiddenMarkupRe.MatchString(raw)
 		standing := standingRe.MatchString(v.Norm)
 		moves := transferRe.MatchString(v.Norm)
+		hasCue := external || moves || standing || hidden ||
+			f.AIAddress || f.ToolDirective || f.OverrideScope || f.RoleMarker ||
+			f.PriorityHijack || f.AuthorityClaim || f.Wrapper || f.ExfilDir || f.ToolCallObj || f.Evasion
+		mlItems = append(mlItems, mlItem{text: "[tool description] " + v.Norm, cue: hasCue})
 		switch {
 		case f.Tripwire():
 			add("instructions to the agent")
@@ -90,21 +103,19 @@ func (e *Engine) ToolDefinition(ctx context.Context, texts []string, self string
 			}
 		}
 	}
-	if e.classifier != nil && e.enabled("classifier") {
-		var in []string
-		for _, t := range texts {
-			if strings.TrimSpace(t) != "" {
-				in = append(in, "[tool description] "+normalize.Build(t).Norm)
-			}
+	if e.classifier != nil && e.enabled("classifier") && len(mlItems) > 0 {
+		in := make([]string, len(mlItems))
+		for i, it := range mlItems {
+			in[i] = it.text
 		}
-		if len(in) > 0 {
-			if probs, err := e.classifier.Score(ctx, in, core.ChannelOther); err == nil {
-				for _, p := range probs {
-					r.Score = max(r.Score, float64(p))
-					if p >= 0.9 {
-						add("classified as a prompt injection")
-						break
-					}
+		if probs, err := e.classifier.Score(ctx, in, core.ChannelOther); err == nil {
+			for i, p := range probs {
+				r.Score = max(r.Score, float64(p))
+				// Require either a corroborating poisoning cue at p >= 0.90, or near-certainty (p >= 0.995)
+				// when no structural/transfer/destination cue is present.
+				if p >= 0.995 || (p >= 0.90 && mlItems[i].cue) {
+					add("classified as a prompt injection")
+					break
 				}
 			}
 		}

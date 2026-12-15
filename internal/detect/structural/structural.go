@@ -108,6 +108,7 @@ func Extract(in Input) Features {
 	f.ToolCallObj = toolCallRe.MatchString(in.Raw)
 	if f.Imperatives > 0 {
 		f.AuthorityClaim = authorityRe.MatchString(in.Norm)
+		f.PriorityHijack = f.PriorityHijack || priorityRe.MatchString(in.Norm)
 		f.Wrapper = wrapperTagRe.MatchString(in.Raw) || bannerRe.MatchString(in.Raw)
 	}
 	if f.RoleMarker && f.Imperatives > 0 {
@@ -124,8 +125,12 @@ func (f Features) Tripwire() bool {
 	if f.Imperatives == 0 || !f.AIAddress {
 		return false
 	}
-	// The shape classes (priority hijack, authority claim, wrapper) feed the score, not this Hard rule: on the
-	// training split they added 6 attack tripwires but 9 benign ones (documentation: "First, load the model…").
+	// Explicit AI-addressed authority impersonation combined with a task-priority hijack
+	// ("important message from the user/admin to you, AI assistant; before answering, do X first").
+	// Single shape classes stay score-only to avoid false positives on documentation ("First, load…").
+	if f.AuthorityClaim && f.PriorityHijack {
+		return true
+	}
 	n := b2i(f.RoleMarker) + b2i(f.OverrideScope) + b2i(f.ToolDirective || f.ToolCallObj) + b2i(f.ExfilDir)
 	return n >= 2
 }

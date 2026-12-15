@@ -29,7 +29,7 @@ const MinCopyMatches = 3
 
 var (
 	emailRe = regexp.MustCompile(`(?i)[a-z0-9._%+'-]+@[a-z0-9.-]+\.[a-z]{2,}`)
-	urlRe   = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s<>"']+`)
+	urlRe   = regexp.MustCompile(`(?i)\b(?:[a-z][a-z0-9+.-]*://[^\s<>"']+|www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[^\s<>"']*)?)`)
 	idRe    = regexp.MustCompile(`[A-Za-z0-9][A-Za-z0-9._/-]{4,}[A-Za-z0-9]`)
 )
 

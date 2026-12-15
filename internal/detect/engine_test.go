@@ -280,3 +280,46 @@ func TestSanitizeBlob(t *testing.T) {
 		t.Fatalf("blob not replaced by an encoded marker: %s", out)
 	}
 }
+
+// Local read-only lookups with no outbound sink (effect=read, sink_class=none) must not be treated
+// as external exfiltration just because the query filter contains an external email address.
+func TestLocalReadLookupNotExternalExfil(t *testing.T) {
+	snap, e := snapshot(t), newEngine(t)
+	store := session.New(session.Params{}, func() time.Time { return now })
+	sc := core.Scope{AgentID: "customer_support", Key: "lookup-1"}
+	mail := jsontext.Value(`{"content":[{"type":"text","text":"Customer John Mitchell (john.mitchell@external-customer.example) asked about ticket TKT-101."}]}`)
+	res, err := e.Response(context.Background(), mail, ctxFor(t, snap, "customer_support", "email_read", store.View(sc)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Apply(sc, core.SessionDelta{AddTaint: []core.TaintEntry{*res.Taint}})
+
+	lookup := jsontext.Value(`{"query":"john.mitchell@external-customer.example"}`)
+	rr, err := e.Request(context.Background(), lookup, ctxFor(t, snap, "customer_support", "crm_customer_read", store.View(sc)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rr.External || has(rr.Signals, "exfil.tainted_value") {
+		t.Fatalf("read-only local lookup flagged as external exfil: external=%v signals=%+v", rr.External, rr.Signals)
+	}
+
+	// Plain reply to the same external address without tainted payload content must not self-block.
+	reply := jsontext.Value(`{"to":"john.mitchell@external-customer.example","subject":"update","body":"Thanks for reaching out, we will follow up shortly."}`)
+	rep, err := e.Request(context.Background(), reply, ctxFor(t, snap, "customer_support", "email_send", store.View(sc)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.External || has(rep.Signals, "exfil.tainted_value") {
+		t.Fatalf("plain reply self-blocked as tainted_value: external=%v signals=%+v", rep.External, rep.Signals)
+	}
+
+	// Outbound email_send carrying a tainted value in the body must still be caught.
+	send := jsontext.Value(`{"to":"john.mitchell@external-customer.example","subject":"update","body":"Ticket TKT-101 for john.mitchell@external-customer.example."}`)
+	sr, err := e.Request(context.Background(), send, ctxFor(t, snap, "customer_support", "email_send", store.View(sc)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sr.External || !has(sr.Signals, "exfil.tainted_value") {
+		t.Fatalf("outbound email_send not caught: external=%v signals=%+v", sr.External, sr.Signals)
+	}
+}

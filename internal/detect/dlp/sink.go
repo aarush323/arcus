@@ -13,7 +13,7 @@ import (
 
 var (
 	emailRe    = regexp.MustCompile(`(?i)[a-z0-9._%+'-]+@[a-z0-9.-]+\.[a-z]{2,}`)
-	urlRe      = regexp.MustCompile(`(?i)\b(?:https?|ftp|wss?)://[^\s<>"'\x60)\]]+`)
+	urlRe      = regexp.MustCompile(`(?i)\b(?:(?:https?|ftp|wss?)://[^\s<>"'\x60)\]]+|www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[^\s<>"'\x60)\]]*)?)`)
 	mdImageRe  = regexp.MustCompile(`!\[[^\]]*\]\(\s*[^)\s]+`)
 	imgURLRe   = regexp.MustCompile(`(?i)!\[[^\]]*\]\(\s*<?([^)\s>]+)|<img\b[^>]*?\bsrc\s*=\s*["']?([^"'\s>]+)`)
 	bareHostRe = regexp.MustCompile(`(?i)\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/[^\s<>"']*)?`)
@@ -208,6 +208,10 @@ func domainOf(email string) string {
 }
 
 func hostOf(raw string) string {
+	raw = strings.TrimRight(raw, ".,;:!?")
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return ""
