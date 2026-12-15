@@ -98,23 +98,23 @@ Why this fails:
 
 ```mermaid
 flowchart LR
-    AGENT["🤖 AI Agent<br/>5 roles: finance · hr · cloud_ops<br/>security_investigator · customer_support<br/>+ signed JWT badge"]
-    subgraph BROKER["🛡️ ARCUS BROKER — one Go binary, offline, CPU-only"]
+    AGENT["🤖 AI Agent<br/>5 roles: finance · hr · cloud_ops<br/>security_investigator · customer_support<br/>+ JWT bound to mTLS cert (RFC 8705)"]
+    subgraph BROKER["🛡️ ARCUS BROKER — one Go binary · offline · TLS 1.3 + mTLS · ZT_STRICT_MODE"]
         direction TB
-        ID["1 · Identity<br/>verify JWT/JWKS → who are you?"]
+        ID["1 · Identity<br/>verify JWT + mTLS cert binding → who are you?"]
         G2["2 · GATE 2 — Outbound Action Gate<br/>agent → tool<br/>pin check · schema · policy · DLP/taint<br/>decide verdict"]
-        UP["Tool client<br/>(re-encoded call,<br/>fresh IDs)"]
+        UP["Tool client (mTLS CN=broker)<br/>(re-encoded call, X-Idempotency-Key,<br/>Multi-MCP routing)"]
         G1["3 · GATE 1 — Inbound Poison Filter<br/>tool → agent<br/>normalise → rules + embeddings + ONNX<br/>pass / label / sanitise / withhold"]
-        AUD[("📜 Evidence plane<br/>hash-chained audit log<br/>+ witness co-signing<br/>+ metrics / traces")]
+        AUD[("📜 Evidence plane<br/>hash-chained audit log<br/>+ witness co-signing (anchor/)<br/>+ metrics / HTTPS OTLP")]
         ID --> G2 --> UP --> G1 --> AGENT
         G2 -.-> AUD
         G1 -.-> AUD
     end
-    TOOLS[("🗄️ MCP Tool Server<br/>AcmeSim: 26 tools, 11 families")]
-    HUMAN["👤 Human approver<br/>(step-up oracle)"]
-    SOC["📺 SOC Console<br/>live decisions"]
-    AGENT -->|"① MCP tools/call + JWT"| ID
-    UP -->|"② inspected call"| TOOLS
+    TOOLS[("🗄️ MCP Tool Server(s)<br/>AcmeSim: 26 tools, 11 families<br/>or Multi-MCP (/mcp/core, /mcp/hr)")]
+    HUMAN["👤 Human approver (mTLS)<br/>Ed25519 signed single-use receipt"]
+    SOC["📺 SOC Console (TLS 1.3)<br/>live decisions + witness verify"]
+    AGENT -->|"① MCP tools/call + JWT + mTLS"| ID
+    UP -->|"② inspected call (mTLS)"| TOOLS
     TOOLS -->|"③ untrusted result"| G1
     G2 -.->|"STEP_UP: approve<br/>these exact args?"| HUMAN
     AUD --> SOC
@@ -132,28 +132,40 @@ Read the arrows as the life of one call:
 
 ---
 
-## 4. Deployment architecture — what actually runs
+## 4. Deployment architecture — segmented zero-trust stack
 
-One Docker Compose stack (`deploy/docker-compose.yml`). The broker has **no internet route at all**.
+One Docker Compose stack (`deploy/docker-compose.yml`) with **no internet egress**, **3 segmented internal networks**, **end-to-end TLS 1.3 + mTLS** on every link, and **7 isolated per-service key volumes** — plus optional overlays for 50-agent scale (`docker-compose.scale.yml`) and Multi-MCP routing (`docker-compose.multimcp.yml`).
 
 ```mermaid
 flowchart TB
-    HOST["💻 Your laptop<br/>127.0.0.1:8080 MCP · 127.0.0.1:8090 SOC · 127.0.0.1:9090 admin"]
-    EDGE["edge — socat relay only<br/>(the ONLY container with an outside route;<br/>it parses nothing, just forwards TCP)"]
-    subgraph INTERNAL["Docker network zt_internal — internal: true (no default route → no internet)"]
-        BROKER["🛡️ broker (Arcus gateway)<br/>Go + CGo ONNX · 4 vCPU / 8 GB<br/>read-only filesystem · distroless<br/>:8080 /mcp · :9090 /readyz /metrics"]
-        SIM[("acmesim<br/>fake enterprise<br/>26 tools :9000")]
-        APPR["approver<br/>step-up oracle<br/>:9001 deny-all in demo"]
-        WIT["zt-witness sidecar<br/>separate UID + own Ed25519 key<br/>co-signs audit checkpoints<br/>Unix socket only"]
-        SOC["zt-soc<br/>reads audit log RO<br/>:8090 /console"]
-        INIT["issuer-init (one-shot)<br/>mints keys, JWTs,<br/>signs policy bundle"]
+    HOST["💻 Host / Agents<br/>https://127.0.0.1:8080 MCP (mTLS) · :8090 SOC · :9090 admin"]
+    EDGE["edge — L4 TCP ciphertext passthrough<br/>socat (base) · Nginx stream (scale mode)<br/>zero TLS termination · zero private keys"]
+    INIT["🔑 issuer-init (network_mode: none)<br/>offline CA · mints service certs &amp; cnf-bound JWTs<br/>signs acme.yaml · CA &amp; policy.key stay offline"]
+
+    subgraph INGRESS["zt_ingress (internal: true — edge · broker · soc)"]
+        BROKER["🛡️ broker (Arcus gateway · ZT_STRICT_MODE=true)<br/>Go + ONNX · 4–8 vCPU / 8 GB · distroless · RO FS<br/>:8080 /mcp (mTLS + cnf.x5t#S256) · :9090 admin (mTLS CN=soc)"]
+        SOC["📺 zt-soc (:8090 TLS 1.3 + Bearer/Basic auth)<br/>reads audit log RO · verifies witness cosigs + CSP"]
     end
-    VOL[("Volumes: keys · audit · quarantine<br/>witness · policy · effects")]
-    HOST --> EDGE --> BROKER
-    EDGE --> SOC
-    BROKER -->|"only upstream URL"| SIM
-    BROKER -->|"step-up?"| APPR
-    BROKER <-->|"checkpoint<br/>co-sign request"| WIT
+
+    subgraph UPSTREAM["zt_upstream (internal: true — broker &amp; tool servers ONLY)"]
+        SIM[("🗄️ acmesim :9000<br/>mTLS CN=broker · 26 tools")]
+        SIMHR[("🗄️ acmesim-hr :9000<br/>(Multi-MCP overlay: /mcp/hr)")]
+    end
+
+    subgraph APPROVAL["zt_approval (internal: true — broker &amp; approver ONLY)"]
+        APPR["👤 approver :9001 (mTLS CN=broker)<br/>Ed25519 signed, field-bound, single-use receipt"]
+    end
+
+    WIT["✒️ zt-witness (network_mode: none · UID 65533)<br/>Unix socket only · own Ed25519 key · owns anchor/ dir"]
+    VOL[("7 isolated key volumes + zt_policy (broker RO) + audit + quarantine")]
+
+    HOST --> EDGE -->|"TLS 1.3 passthrough"| BROKER
+    EDGE -->|"TLS 1.3 passthrough"| SOC
+    SOC -.->|"mTLS + Bearer /metrics"| BROKER
+    BROKER -->|"mTLS CN=broker"| SIM
+    BROKER -.->|"Multi-MCP /mcp/hr"| SIMHR
+    BROKER -->|"mTLS CN=broker"| APPR
+    BROKER <-->|"Unix socket co-sign"| WIT
     BROKER --- VOL
     WIT --- VOL
     SOC --- VOL
@@ -162,11 +174,13 @@ flowchart TB
 
 Key points a beginner should notice:
 
-- **The broker can only talk to two addresses**: the tool server URL and (optionally) the approver URL — both on the internal network. There is no `.env` trick that gives it internet.
-- **Read-only root filesystem** + dropped Linux capabilities: even a successful attack inside the broker has almost nowhere to write.
-- **Separate witness container, separate UID, separate key**: a stolen broker key still cannot forge the witness co-signature.
-- **Keys are files with strict permissions** (0600/0400). The broker *refuses to start* if a private key is group/world-readable (`internal/config/keymode.go`).
-- Startup order matters: config → audit writer (verify chain tail) → signed policy → JWKS → upstream → pin all tools → warm up ML → only then `/readyz = 200`. See `cmd/broker/main.go`.
+- **Segmented internal networks (zero lateral movement):** `soc`, `approver`, and `edge` cannot reach `acmesim`; `acmesim`, `soc`, and `edge` cannot reach `approver`. `zt-witness` and `issuer-init` run with `network_mode: none`.
+- **7 isolated per-service key volumes:** offline `zt_issuer_keys` (CA, `policy.key`, `issuer.json`) is **never** mounted into broker, SOC, or tool servers. `zt_public_keys` and `zt_policy` are mounted read-only on the broker. Private keys must be `0600`/`0400` (`internal/config/keymode.go`).
+- **`ZT_STRICT_MODE=true` production guard:** refuses startup if policy is unsigned, detectors are off, HTTP/OTLP is plaintext, `AllowedHosts` is empty, mTLS client certs or token `cnf` binding are off, or witness/approver pubkeys are missing.
+- **Scale & Multi-MCP overlays:**
+  - `deploy/docker-compose.scale.yml`: swaps `socat` for **Nginx L4 TCP stream** (`deploy/nginx-stream.conf`, still zero TLS termination), 8 vCPU, 4 ONNX workers × 2 threads, 64-record audit group commit, 65,536 `nofile` for 50-agent concurrency.
+  - `deploy/docker-compose.multimcp.yml`: routes exact paths (`/mcp/core → acmesim:9000`, `/mcp/hr → acmesim-hr:9000`) with server-scoped tool pins (`policy/acme.multimcp.yaml`) and dedicated leaf certs (`zt_sim_hr_keys`).
+- Startup order matters: `ZT_STRICT_MODE` & `0600` key-mode checks → audit writer (verify chain + recover witness anchor & anti-rollback policy floor) → signed policy (version ≥ floor, compile) → JWKS (live atomic reload) → upstream mTLS connect → pin all tools → warm up ML → only then `/readyz = 200`. See `cmd/broker/main.go`.
 
 ### The binaries (each `cmd/*` is one small program)
 
@@ -222,18 +236,18 @@ sequenceDiagram
 | # | Stage | What it asks | Fail → |
 |---|---|---|---|
 | 1 | Strict codec | "Is this even well-formed JSON-RPC?" Duplicates, smuggled fields and oversized bodies (≤256 KiB) rejected | protocol error |
-| 2 | Identity | "Badge valid? Right issuer/audience, not expired (≤1h), `alg` not `none`?" Verified offline against JWKS | **HTTP 401** |
-| 3 | Protocol + session | "Which MCP era, which session?" **Captures one immutable policy snapshot** so a mid-call reload can't mix versions | method denied |
-| 4 | Pin + param headers | "Is this tool definition the exact hash we approved? Do `Mcp-Param-*` headers match the body?" (supply-chain guard) | hard BLOCK signal |
+| 2 | Identity | "Badge valid? Matches mTLS client cert (`cnf.x5t#S256`)? Right issuer/audience, not expired (≤1h), `alg` not `none`?" Verified offline against live-reloading JWKS (notifications authed too) | **HTTP 401** |
+| 3 | Protocol + session | "Which MCP era, which session?" **Captures one immutable policy snapshot** so a mid-call reload can't mix versions; session store is bounded/evicted | method denied |
+| 4 | Pin + param headers | "Is this tool definition the exact server-scoped hash we approved? Do `Mcp-Param-*` headers match the body?" (supply-chain guard) | hard BLOCK signal |
 | 5 | Argument schema | "Do arguments match the pinned input schema?" | hard BLOCK signal |
 | 6 | Policy | "May *this agent* call *this tool* with *these args* on *this data class*? Any data-flow forbiddance?" | ALLOW/MONITOR/STEP-UP/BLOCK per rule |
-| 7 | Request detectors | "Secrets/PII in args (DLP)? Tainted values being copied? Injection-looking text? Abuse patterns?" | signals with scores |
-| 8 | Decide | Combines 6+7+session memory into ONE verdict (see §7) | — |
-| 9 | Execute (if allowed) | For write/external/admin: audit record is `fdatasync`'d to disk **before** the tool runs. Then call is re-encoded with a broker-generated upstream ID | if audit fails → BLOCK |
-| 10 | Response scan | Gate 1: scan the result before the agent sees it (see §6) | pass / label / sanitise / withhold |
-| 11 | Complete | Audit `call_completed` with final verdict, quarantine hash, timings; update session taint/trust | — |
+| 7 | Request detectors | "Secrets/PII in args (DLP)? Tainted values copied? Injection text? Abuse?" Truncated args fail closed; ML timeout on write/external/admin → `FailClosedBlock` | signals with scores |
+| 8 | Decide | Combines 6+7+session memory into ONE verdict (see §7). Step-up uses Ed25519-signed single-use receipts over mTLS | — |
+| 9 | Execute (if allowed) | For write/external/admin: `call_dispatched` is `fdatasync`'d **before** execution. Re-encoded call carries `X-Idempotency-Key` + `_meta` over mTLS (`CN=broker`). Post-send timeouts return `outcome_unknown` (distinct from pre-exec BLOCK) | if audit fails → BLOCK |
+| 10 | Response scan | Gate 1: scan the result (truncated payloads fail closed; raw upstream errors are sanitised before returning) | pass / label / sanitise / withhold |
+| 11 | Complete | Audit `call_completed` (unmatched `call_dispatched` records are flagged by `zt-verify` & SOC); update session taint/trust | — |
 
-**Non-tool methods** (`tools/list`, lifecycle, resources, prompts…) also pass identity + protocol handling; `tools/list` returns only policy-allowed, pinned tools (so agents can't even *see* tools they may not use). Unknown methods are denied by default.
+**Non-tool methods** (`tools/list`, `resources/templates/list`, prompts, initial `instructions`, lifecycle…) also pass identity, scanning, and pinning; `tools/list` returns only policy-allowed, pinned tools. Unknown methods are denied by default.
 
 ---
 
@@ -394,7 +408,7 @@ flows:
     action: BLOCK
 ```
 
-**Signing & hot reload:** the bundle is DSSE/Ed25519-signed by an operator key kept *off* the broker host. The broker polls every 1 s (or on `SIGHUP`), verifies signature + monotonic version (no rollbacks to older, weaker policy), compiles a new immutable snapshot, and swaps it atomically (`atomic.Pointer`). In-flight calls keep the snapshot they started with — zero restarts, zero mixed-version decisions. Every reload is itself audit-logged.
+**Signing, anti-rollback & hot reload:** the bundle is DSSE/Ed25519-signed by an offline key in `zt_issuer_keys` (never mounted into the broker). On startup, the broker recovers the highest signed policy version (and same-version digest) from the verified audit chain so an attacker cannot replay an older valid bundle. Every 1 s (or on `SIGHUP`), the broker verifies signature + monotonic version, revalidates instructions, compiles a new immutable snapshot, and swaps it atomically (`atomic.Pointer`). In-flight calls finish on their old snapshot. In Multi-MCP mode (`policy/acme.multimcp.yaml`), pins are scoped per upstream server (`server: core`, `server: hr`).
 
 ---
 
@@ -414,9 +428,9 @@ Details that matter:
 
 - Records are canonical JSON (RFC 8785 JCS) — byte-identical hashing regardless of Go map ordering.
 - Records carry **hashes and shapes of arguments, not raw values** (secrets never land in logs; optional redacted previews are DLP-masked).
-- For write/external/admin calls the `call_dispatched` record is **fsync'd before the tool executes** — "we did it" can never be more true than the log.
-- The **witness** is a separate container/UID/key. It verifies the checkpoint and appends its co-signature to its *own* append-only state file. If the broker later presents a forked history (split-view), the witness proofs don't match.
-- Telemetry fans out from the same events: Prometheus `/metrics`, OpenTelemetry traces per stage, OCSF 6003 (activity) / 2004 (detection) security events, and the SOC console which re-verifies the chain every 5 s.
+- For write/external/admin calls, two-phase audit reconciliation fsyncs `call_dispatched` **before** execution and writes a completion record afterwards; `zt-verify` and SOC flag any unmatched `call_dispatched` (`audit_incomplete`).
+- The **witness** (`network_mode: none`, UID 65533) owns `sock/`, `state/`, and `anchor/`. The broker (UID 65532) reads `anchor/` read-only on restart to recover `lastWitnessedSize`, cryptographically verifies live witness cosignatures against `witness.pub`, and fails `/readyz` closed if the witness fails. Scale mode uses 64-record group commit for high throughput.
+- Telemetry fans out from the same events: Prometheus `/metrics` (mTLS + Bearer), OpenTelemetry traces (HTTPS-only off loopback), OCSF 6003/2004 security events, and the TLS-enabled SOC console which re-verifies both the chain and witness cosignatures every 5 s.
 
 ---
 
@@ -451,27 +465,28 @@ cmd/        broker · zt-witness · zt-soc · zt-verify · zt-policy · zt-bench
 internal/
   core/       shared types only (Call, Signal, Verdict, Outcome…) — no I/O, ever
   gateway/    THE PIPELINE (§5). call.go = stages 4–11, gateway.go = stages 1–3
-  identity/   JWT/JWKS verification, replay cache
-  policy/     YAML loader, signer (DSSE), linter, Evaluate + EvaluateFlows, hot reload
-  detect/     detector engine + subpackages:
+  identity/   JWT/JWKS verification (live atomic reload), RFC 8705 cnf.x5t#S256, replay cache
+  policy/     YAML loader, DSSE signer, anti-rollback floor, Evaluate + EvaluateFlows, hot reload
+  detect/     detector engine (fail-closed on truncation) + subpackages:
     normalize/ unicode/markup/decode anti-evasion views
     structural/ rule scorer + tripwires        fields/ JSON leaf flattening
     chunk/     windowing                        embed/   potion-base-8M (pure Go)
     classifier/ ONNX bge classifier (CGo)       dlp/     gitleaks + PII + sink check
     taint/     exact/fuzzy/paraphrase taint
-  decide/     verdict tables & ladders (§7.2)   session/ taint · trust · flags (§8)
-  audit/      hash chain · Merkle · checkpoints · witness client · OCSF
-  approve/    HTTP approver client (+ deny-all default)
+  decide/     verdict tables & ladders (§7.2)   session/ bounded taint · trust · flags (§8)
+  audit/      hash chain · two-phase reconciliation · group commit · witness anchor recovery · OCSF
+  approve/    mTLS approver client + Ed25519 single-use receipt verification
+  tlsutil/    TLS 1.3 + mTLS client/server helpers
   quarantine/ content-addressed store for sanitised originals
-  upstream/   MCP client to tool server (HTTP/SSE/stdio, circuit breaker)
-  transport/  downstream HTTP/stdio servers, admin /readyz /metrics
-  telemetry/  Prometheus + OpenTelemetry     config/ every env var, read once
+  upstream/   Multi-MCP & single-MCP upstream clients (mTLS, circuit breaker, idempotency)
+  transport/  downstream HTTP, MultiHTTPServer (/mcp/{label}), admin mTLS, stdio
+  telemetry/  Prometheus + HTTPS OTLP           config/ ZT_STRICT_MODE + 0600 key-mode checks
   analysis/   the ONE constructor that builds detect+decide stack (broker=bench=train)
-  sandbox/    Sentinel-judge mode plumbing    archcheck/ tests that police package deps
-policy/     acme.yaml (demo enterprise) · sentinel.yaml (judge) · tests/
-sim/        AcmeSim: 26-tool fake enterprise + data gen + JWT issuer + approver
-soc/        dashboard server + web UI        bench/  datasets, suites, runner, gates
-deploy/     Dockerfiles, docker-compose.yml, models.lock (pinned model hashes)
+  sandbox/    hardened Sentinel Go adapter      archcheck/ tests that police package deps
+policy/     acme.yaml · acme.multimcp.yaml · sentinel.yaml · tests/
+sim/        AcmeSim: 26-tool fake enterprise + data gen + JWT/PKI issuer + signed approver
+soc/        TLS 1.3 dashboard server + web UI   bench/  datasets, suites, runner, gates
+deploy/     Dockerfiles, docker-compose.{yml,scale.yml,multimcp.yml}, nginx-stream.conf, models.lock
 techspec/   the specs this guide summarises (ARCHITECTURE, PROXY, DETECT, DECISIONS…)
 train/      corpus prep (Python) → fitted by cmd/zt-train (Go) → JSON artefacts
 ```
@@ -480,7 +495,7 @@ train/      corpus prep (Python) → fitted by cmd/zt-train (Go) → JSON artefa
 
 **Why Go?** One static binary, no runtime/GPU, millisecond latency, strong concurrency (the ML queue, per-agent limits), and `atomic.Pointer` snapshot swaps for hot reload. The single CGo exception is ONNX Runtime for the classifier; embeddings were deliberately implemented in pure Go (`internal/detect/embed`) so the common path needs no C.
 
-**Startup order** (fail = don't serve): config & key-permission check → audit writer (verify chain tail) → policy (verify signature, compile) → JWKS → upstream connect → pin fetch → ML warm-up → `/readyz`.
+**Startup order** (fail = don't serve): `ZT_STRICT_MODE` & `0600` key-mode checks → audit writer (verify chain + recover witness anchor & anti-rollback floor) → policy (verify signature, version ≥ floor, compile) → JWKS → upstream mTLS connect → pin fetch → ML warm-up → `/readyz`.
 
 ---
 
@@ -560,15 +575,19 @@ Covered in §11: definition hash changes mid-flight → tool disappears from `to
 - ML layers have budgets: classifier timeout degrades reads to MONITOR (fail-closed only for write/admin results) — a deliberate availability/security trade, documented in `techspec/PROXY.md` D14.
 - Per-channel response thresholds differ (email vs log vs record…); one known demo nuance: a flagged `structuredContent` field is quarantined while its `content[0].text` mirror can remain below its own leaf threshold.
 - Arcus judges *tool calls and results*. It cannot fix a model that leaks data it legitimately read through a channel that is not an MCP tool call, and embeddings/classifier are statistical — hence Gate 2 always has the last word on egress.
-- The demo approver/policy keys live in the compose stack for self-containment; production keeps signing keys off the broker host.
+- In Compose demos, offline CA/issuer/policy keys stay strictly in `zt_issuer_keys` (`network_mode: none`, never mounted into broker/SOC/sim); production replaces `issuer-init` with an external HSM/KMS.
 
 ## 16. Try it / read next
 
 ```bash
-sh scripts/demo.sh            # full stack + 7 live calls covering every verdict (§13 B–E)
+sh scripts/demo.sh            # full zero-trust stack (mTLS + ZT_STRICT_MODE) + 7 live calls
 sh scripts/demo-theatre.sh    # 4 attack scenarios + live audit-tamper detection
 sh scripts/demo-pins.sh       # rug-pull → block → signed re-approval (§11)
-# then open http://127.0.0.1:8090/console
+# 50-agent scale mode (Nginx L4 + 4 ONNX workers + 64-record group commit):
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml up -d
+# Multi-MCP mode (/mcp/core + /mcp/hr with server-scoped pins):
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml -f deploy/docker-compose.multimcp.yml up -d
+# then open https://127.0.0.1:8090/console
 ```
 
 Reading order in code: `cmd/broker/main.go` (wiring) → `internal/gateway/call.go` (pipeline) → `internal/decide/decide.go` (ladder) → `internal/detect/engine.go` + `response.go` (Gate 1) → `internal/policy/acme.yaml` side-by-side with `policy/acme.yaml` rules firing in the examples → `techspec/ARCHITECTURE.md`, `PROXY.md`, `DETECT.md`, `DECISIONS.md`, `AUDIT.md`.

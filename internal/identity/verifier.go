@@ -257,7 +257,7 @@ func (v *Verifier) Verify(ctx context.Context, rawToken string, now time.Time) (
 	jti, _ := stringClaim(claims, "jti")
 	if v.cfg.ReplayMode == ReplaySingleUse {
 		// Keep the jti marked until exp+skew: the JWT parser still accepts the token during the leeway window.
-		if err := v.replay.CheckAndMark(v.cfg.Issuer, jti, expTime.Time.Add(v.skew), now); err != nil {
+		if err := v.replay.CheckAndMark(v.cfg.Issuer, jti, expTime.Add(v.skew), now); err != nil {
 			return core.Principal{}, err
 		}
 	}

@@ -213,11 +213,11 @@ func (e *Engine) ToolDefinitionCachedWithKey(ctx context.Context, defHash, toolN
 		e.defCache.mu.Unlock()
 		// Detached bounded context so a leader disconnect never poisons sibling callers.
 		workBudget := max(time.Second, e.ClassifierBudget()+300*time.Millisecond)
-		go func() {
+		go func(baseCtx context.Context) {
 			defer e.defCache.wg.Done()
-			workCtx, cancel := context.WithTimeout(context.Background(), workBudget)
+			workCtx, cancel := context.WithTimeout(baseCtx, workBudget)
+			defer cancel()
 			res := e.ToolDefinition(workCtx, texts, self, dc)
-			cancel()
 			if !res.MLFailed {
 				e.defCache.put(key, res)
 			}
@@ -226,7 +226,7 @@ func (e *Engine) ToolDefinitionCachedWithKey(ctx context.Context, defHash, toolN
 			delete(e.defCache.flights, key)
 			close(flight.done)
 			e.defCache.mu.Unlock()
-		}()
+		}(context.WithoutCancel(ctx))
 	} else {
 		e.defCache.mu.Unlock()
 	}

@@ -248,13 +248,14 @@ func loadCA(certPath, keyPath string) (*x509.Certificate, ed25519.PrivateKey, er
 }
 
 func writeCertAndKey(certPath, keyPath string, der []byte, priv ed25519.PrivateKey) error {
-	if err := os.MkdirAll(filepath.Dir(certPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(certPath), 0o750); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(keyPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(keyPath), 0o750); err != nil {
 		return err
 	}
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	//nolint:gosec // G306: X.509 certificate is public material and may be read across container UIDs.
 	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
 		return err
 	}

@@ -1236,17 +1236,6 @@ func applyResponseAction(
 	return upRaw, decision, reason
 }
 
-func jsonEqual(a, b []byte) bool {
-	if bytes.Equal(bytes.TrimSpace(a), bytes.TrimSpace(b)) {
-		return true
-	}
-	var ca, cb bytes.Buffer
-	if json.Compact(&ca, a) == nil && json.Compact(&cb, b) == nil {
-		return bytes.Equal(ca.Bytes(), cb.Bytes())
-	}
-	return false
-}
-
 func rpcIDRaw(id jsonrpc.ID) json.RawMessage {
 	if id.IsNumber() {
 		return json.RawMessage(strings.TrimPrefix(id.String(), "n:"))

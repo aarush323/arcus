@@ -143,20 +143,6 @@ func (g *Gateway) lifecycle(ctx context.Context, rc *reqCtx, out Responder) {
 	_ = out.Reply(jsonrpc.Response(rc.msg.ID, clean), 200, headers)
 }
 
-// rewriteTopCaps strips forbidden capabilities from params[key] (initialize uses a top-level capabilities object).
-func rewriteTopCaps(params jsontext.Value, key string) jsontext.Value {
-	var p map[string]jsontext.Value
-	if unmarshal(params, &p) != nil {
-		return params
-	}
-	if caps, ok := p[key]; ok {
-		if c, err := mcp.StripCapabilities(caps); err == nil {
-			p[key] = c
-		}
-	}
-	return marshal(p)
-}
-
 // nonToolRead handles resources/read and prompts/get (PROXY D8c): policy on the URI or prompt name, then the
 // result is scanned and taint-labelled like a tool result.
 func (g *Gateway) nonToolRead(ctx context.Context, rc *reqCtx, out Responder) {

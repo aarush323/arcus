@@ -623,34 +623,6 @@ func itemString(it map[string]jsontext.Value, key string) string {
 	return s
 }
 
-func filterByPrefix(raw jsontext.Value, key string, prefixes []string) jsontext.Value {
-	var items []map[string]jsontext.Value
-	if unmarshal(raw, &items) != nil {
-		return jsontext.Value(`[]`)
-	}
-	kept := []map[string]jsontext.Value{}
-	for _, it := range items {
-		if uriAllowed(itemString(it, key), prefixes) {
-			kept = append(kept, it)
-		}
-	}
-	return marshal(kept)
-}
-
-func filterByName(raw jsontext.Value, names []string) jsontext.Value {
-	var items []map[string]jsontext.Value
-	if unmarshal(raw, &items) != nil {
-		return jsontext.Value(`[]`)
-	}
-	kept := []map[string]jsontext.Value{}
-	for _, it := range items {
-		if slices.Contains(names, itemString(it, "name")) {
-			kept = append(kept, it)
-		}
-	}
-	return marshal(kept)
-}
-
 // uriAllowed checks a resource URI against the agent's allowed prefixes; traversal, encoded paths, ambiguous
 // Unicode and control characters are never allowed (PROXY D8c, ARC-11).
 func uriAllowed(uri string, prefixes []string) bool {

@@ -91,10 +91,6 @@ func TestWitnessFailureRecoversAutomatically(t *testing.T) {
 				// Cosign the checkpoint note.
 				n, err := note.Open([]byte(req.Checkpoint), note.VerifierList())
 				if err != nil {
-					var unv *note.UnverifiedNoteError
-					if err == nil || unv == nil {
-						// Extract unverified note directly.
-					}
 					if u, ok := err.(*note.UnverifiedNoteError); ok && u.Note != nil {
 						n = u.Note
 					} else {

@@ -92,7 +92,7 @@ func (g *Gateway) toolsCall(ctx context.Context, rc *reqCtx, out Responder) {
 	}
 	// A signed policy that binds definitions to approved hashes is reloaded without a restart: re-check the pins
 	// on every call, and pin the whole list before the first call when the registry is still empty (PROXY D10).
-	g.reapprove(ctx, rc)
+	_ = g.reapprove(ctx, rc)
 	if !g.ensurePins(ctx, rc) {
 		g.busyError(ctx, rc, out, "tool discovery timed out; retry shortly")
 		return

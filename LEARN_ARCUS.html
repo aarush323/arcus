@@ -265,31 +265,31 @@
     <rect x="40" y="176" width="540" height="252" rx="16" fill="#0d1430" stroke="#2ec5d3" stroke-dasharray="8 5"/>
     <text x="310" y="202" fill="#2ec5d3" font-size="14" font-weight="700" text-anchor="middle">zt_ingress (internal: true — edge · broker · soc)</text>
 
-    <!-- Edge -> Broker & SOC -->
-    <path d="M 605 130 L 605 154 L 220 154 L 220 218" fill="none" stroke="#2ec5d3" stroke-width="2.5" marker-end="url(#d-cyan)"/>
-    <text x="412" y="148" fill="#2ec5d3" font-size="11.5" font-weight="600" text-anchor="middle">TLS 1.3 passthrough (broker terminates mTLS)</text>
+    <!-- Edge -> Broker -->
+    <path d="M 605 130 L 605 154 L 405 154 L 405 218" fill="none" stroke="#2ec5d3" stroke-width="2.5" marker-end="url(#d-cyan)"/>
+    <text x="505" y="148" fill="#2ec5d3" font-size="11.5" font-weight="600" text-anchor="middle">TLS 1.3 passthrough (broker terminates mTLS)</text>
 
-    <!-- Broker -->
-    <rect x="65" y="226" width="310" height="180" rx="12" fill="#172242" stroke="#2fbf71" stroke-width="2"/>
-    <text x="220" y="256" fill="#fff" font-size="17" font-weight="700" text-anchor="middle">🛡️ broker (Arcus)</text>
-    <text x="220" y="280" fill="#7fe7b0" font-size="12" font-weight="600" text-anchor="middle">ZT_STRICT_MODE=true · distroless</text>
-    <text x="220" y="302" fill="#a5b2cf" font-size="12" text-anchor="middle">Go + ONNX · 4–8 vCPU / 8 GB · RO FS</text>
-    <text x="220" y="322" fill="#a5b2cf" font-size="12" text-anchor="middle">:8080 /mcp (mTLS + cnf.x5t#S256)</text>
-    <text x="220" y="342" fill="#a5b2cf" font-size="12" text-anchor="middle">:9090 admin (mTLS CN=soc + Bearer)</text>
-    <text x="220" y="366" fill="#a5b2cf" font-size="11.5" text-anchor="middle">bridges zt_ingress ↔ zt_upstream</text>
-    <text x="220" y="384" fill="#a5b2cf" font-size="11.5" text-anchor="middle">and zt_approval (only node that can)</text>
+    <!-- SOC (left side of zt_ingress so broker faces zt_upstream & zt_approval cleanly) -->
+    <rect x="65" y="226" width="165" height="180" rx="12" fill="#172242" stroke="#273763"/>
+    <text x="147" y="264" fill="#fff" font-size="16" font-weight="700" text-anchor="middle">📺 zt-soc</text>
+    <text x="147" y="290" fill="#a5b2cf" font-size="12" text-anchor="middle">:8090 TLS 1.3</text>
+    <text x="147" y="310" fill="#a5b2cf" font-size="12" text-anchor="middle">Bearer/Basic auth</text>
+    <text x="147" y="330" fill="#a5b2cf" font-size="12" text-anchor="middle">audit log RO only</text>
+    <text x="147" y="352" fill="#a5b2cf" font-size="11.5" text-anchor="middle">verifies witness</text>
+    <text x="147" y="370" fill="#a5b2cf" font-size="11.5" text-anchor="middle">cosigs + CSP</text>
 
-    <!-- SOC -->
-    <rect x="395" y="226" width="165" height="180" rx="12" fill="#172242" stroke="#273763"/>
-    <text x="477" y="264" fill="#fff" font-size="16" font-weight="700" text-anchor="middle">📺 zt-soc</text>
-    <text x="477" y="290" fill="#a5b2cf" font-size="12" text-anchor="middle">:8090 TLS 1.3</text>
-    <text x="477" y="310" fill="#a5b2cf" font-size="12" text-anchor="middle">Bearer/Basic auth</text>
-    <text x="477" y="330" fill="#a5b2cf" font-size="12" text-anchor="middle">audit log RO only</text>
-    <text x="477" y="352" fill="#a5b2cf" font-size="11.5" text-anchor="middle">verifies witness</text>
-    <text x="477" y="370" fill="#a5b2cf" font-size="11.5" text-anchor="middle">cosigs + CSP</text>
+    <!-- Broker (right side of zt_ingress) -->
+    <rect x="250" y="226" width="310" height="180" rx="12" fill="#172242" stroke="#2fbf71" stroke-width="2"/>
+    <text x="405" y="256" fill="#fff" font-size="17" font-weight="700" text-anchor="middle">🛡️ broker (Arcus)</text>
+    <text x="405" y="280" fill="#7fe7b0" font-size="12" font-weight="600" text-anchor="middle">ZT_STRICT_MODE=true · distroless</text>
+    <text x="405" y="302" fill="#a5b2cf" font-size="12" text-anchor="middle">Go + ONNX · 4–8 vCPU / 8 GB · RO FS</text>
+    <text x="405" y="322" fill="#a5b2cf" font-size="12" text-anchor="middle">:8080 /mcp (mTLS + cnf.x5t#S256)</text>
+    <text x="405" y="342" fill="#a5b2cf" font-size="12" text-anchor="middle">:9090 admin (mTLS CN=soc + Bearer)</text>
+    <text x="405" y="366" fill="#a5b2cf" font-size="11.5" text-anchor="middle">bridges zt_ingress ↔ zt_upstream</text>
+    <text x="405" y="384" fill="#a5b2cf" font-size="11.5" text-anchor="middle">and zt_approval (only node that can)</text>
 
     <!-- SOC scrapes broker metrics -->
-    <line x1="395" y1="336" x2="381" y2="336" stroke="#2ec5d3" stroke-width="2" marker-end="url(#d-cyan)"/>
+    <line x1="230" y1="336" x2="244" y2="336" stroke="#2ec5d3" stroke-width="2" marker-end="url(#d-cyan)"/>
 
     <!-- Network 2: zt_upstream -->
     <rect x="615" y="176" width="545" height="122" rx="16" fill="#0d1430" stroke="#2fbf71" stroke-dasharray="8 5"/>
@@ -303,9 +303,9 @@
     <text x="1020" y="242" fill="#a5b2cf" font-size="14.5" font-weight="700" text-anchor="middle">🗄️ acmesim-hr :9000</text>
     <text x="1020" y="264" fill="#a5b2cf" font-size="11.5" text-anchor="middle">(Multi-MCP overlay: /mcp/hr)</text>
 
-    <!-- Broker -> zt_upstream -->
-    <path d="M 375 256 L 632 256" fill="none" stroke="#2fbf71" stroke-width="2.5" marker-end="url(#d-green)"/>
-    <text x="580" y="248" fill="#7fe7b0" font-size="11" font-weight="600" text-anchor="middle">mTLS</text>
+    <!-- Broker -> zt_upstream (zero crossings!) -->
+    <path d="M 560 256 L 632 256" fill="none" stroke="#2fbf71" stroke-width="2.5" marker-end="url(#d-green)"/>
+    <text x="596" y="246" fill="#7fe7b0" font-size="11" font-weight="600" text-anchor="middle">mTLS</text>
 
     <!-- Network 3: zt_approval -->
     <rect x="615" y="314" width="545" height="114" rx="16" fill="#0d1430" stroke="#4f8cff" stroke-dasharray="8 5"/>
@@ -315,8 +315,9 @@
     <text x="890" y="378" fill="#fff" font-size="15" font-weight="700" text-anchor="middle">👤 approver :9001 (mTLS CN=broker)</text>
     <text x="890" y="399" fill="#a5b2cf" font-size="12" text-anchor="middle">returns Ed25519-signed, field-bound, single-use receipt (demo: deny-all)</text>
 
-    <!-- Broker -> zt_approval -->
-    <path d="M 375 384 L 632 384" fill="none" stroke="#4f8cff" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#d-blue)"/>
+    <!-- Broker -> zt_approval (zero crossings!) -->
+    <path d="M 560 384 L 632 384" fill="none" stroke="#4f8cff" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#d-blue)"/>
+    <text x="596" y="374" fill="#9dbfff" font-size="11" font-weight="600" text-anchor="middle">mTLS</text>
 
     <!-- Witness: network_mode: none -->
     <rect x="40" y="454" width="540" height="86" rx="14" fill="#172242" stroke="#a06bff" stroke-width="1.5"/>
@@ -324,8 +325,8 @@
     <text x="310" y="506" fill="#a5b2cf" font-size="12.5" text-anchor="middle">Unix socket only · own Ed25519 key · owns anchor/ dir (broker reads anchor RO)</text>
     <text x="310" y="524" fill="#a5b2cf" font-size="12" text-anchor="middle">if witness fails, broker /readyz fails closed</text>
 
-    <line x1="220" y1="406" x2="220" y2="446" stroke="#a06bff" stroke-width="2.5" marker-end="url(#d-purple)"/>
-    <text x="234" y="434" fill="#c9a7ff" font-size="11.5">Unix socket co-sign</text>
+    <line x1="405" y1="406" x2="405" y2="446" stroke="#a06bff" stroke-width="2.5" marker-end="url(#d-purple)"/>
+    <text x="418" y="434" fill="#c9a7ff" font-size="11.5">Unix socket co-sign</text>
 
     <!-- Key custody box -->
     <rect x="615" y="454" width="545" height="86" rx="14" fill="#172242" stroke="#273763"/>
@@ -370,16 +371,16 @@
       <text x="600" y="56" fill="#a5b2cf" font-size="12.5" text-anchor="middle">rejects duplicate or smuggled fields</text>
 
       <rect x="300" y="80" width="600" height="50" rx="10" fill="#172242" stroke="#4f8cff"/>
-      <text x="600" y="102" fill="#fff" font-weight="700" text-anchor="middle">② Identity — JWT signature, issuer, audience, exp ≤1h, alg≠none</text>
-      <text x="600" y="120" fill="#a5b2cf" font-size="12.5" text-anchor="middle">verified offline against JWKS · fail → HTTP 401</text>
+      <text x="600" y="102" fill="#fff" font-weight="700" text-anchor="middle">② Identity — JWT + mTLS cert thumbprint (RFC 8705 cnf.x5t#S256)</text>
+      <text x="600" y="120" fill="#a5b2cf" font-size="12.5" text-anchor="middle">verified offline via live-reloading JWKS · notifications authed too · fail → HTTP 401</text>
 
       <rect x="300" y="144" width="600" height="50" rx="10" fill="#172242" stroke="#4f8cff"/>
       <text x="600" y="166" fill="#fff" font-weight="700" text-anchor="middle">③ Protocol + session — capture one immutable policy snapshot</text>
-      <text x="600" y="184" fill="#a5b2cf" font-size="12.5" text-anchor="middle">a hot-reload mid-call can never mix policy versions</text>
+      <text x="600" y="184" fill="#a5b2cf" font-size="12.5" text-anchor="middle">a hot-reload mid-call can never mix policy versions · bounded session store</text>
 
       <rect x="300" y="208" width="600" height="50" rx="10" fill="#172242" stroke="#f2515f"/>
-      <text x="600" y="230" fill="#ff8b96" font-weight="700" text-anchor="middle">④ Tool pin + headers — tool hash unchanged? headers match body?</text>
-      <text x="600" y="248" fill="#a5b2cf" font-size="12.5" text-anchor="middle">supply-chain rug-pull guard · mismatch = hard signal</text>
+      <text x="600" y="230" fill="#ff8b96" font-weight="700" text-anchor="middle">④ Tool pin + headers — server-scoped hash unchanged? headers match?</text>
+      <text x="600" y="248" fill="#a5b2cf" font-size="12.5" text-anchor="middle">supply-chain rug-pull guard (per upstream in Multi-MCP) · mismatch = hard signal</text>
 
       <rect x="300" y="272" width="600" height="50" rx="10" fill="#172242" stroke="#f2515f"/>
       <text x="600" y="294" fill="#ff8b96" font-weight="700" text-anchor="middle">⑤ Argument schema — args match the pinned inputSchema?</text>
@@ -391,7 +392,7 @@
 
       <rect x="300" y="400" width="600" height="50" rx="10" fill="#172242" stroke="#f2515f"/>
       <text x="600" y="422" fill="#ff8b96" font-weight="700" text-anchor="middle">⑦ Request detectors — DLP secrets · taint copies · injection · abuse</text>
-      <text x="600" y="440" fill="#a5b2cf" font-size="12.5" text-anchor="middle">each emits scored signals (0–1); some are hard tripwires</text>
+      <text x="600" y="440" fill="#a5b2cf" font-size="12.5" text-anchor="middle">truncated args fail closed · ML timeout on write/external/admin → FailClosedBlock</text>
 
       <rect x="300" y="464" width="600" height="52" rx="10" fill="#3a1220" stroke="#f2b234" stroke-width="2"/>
       <text x="600" y="487" fill="#ffd98a" font-weight="700" text-anchor="middle">⑧ DECIDE — policy × signals × session memory → one verdict</text>
@@ -421,13 +422,13 @@
 
       <rect x="435" y="560" width="330" height="84" rx="12" fill="#0d1b33" stroke="#4f8cff"/>
       <text x="600" y="588" fill="#9dbfff" font-weight="700" font-size="16" text-anchor="middle">🔵 STEP-UP</text>
-      <text x="600" y="611" fill="#a5b2cf" font-size="12.5" text-anchor="middle">approver sees SHA-256 + shape only (≤20 s)</text>
-      <text x="600" y="629" fill="#a5b2cf" font-size="12.5" text-anchor="middle">approved → re-check policy with bound token</text>
+      <text x="600" y="611" fill="#a5b2cf" font-size="12.5" text-anchor="middle">approver signs Ed25519 single-use receipt</text>
+      <text x="600" y="629" fill="#a5b2cf" font-size="12.5" text-anchor="middle">bound to args hash + fields over mTLS (≤20 s)</text>
 
       <rect x="810" y="560" width="330" height="84" rx="12" fill="#0f2b26" stroke="#2fbf71"/>
       <text x="975" y="588" fill="#7fe7b0" font-weight="700" font-size="16" text-anchor="middle">🟢 ALLOW / 🟡 MONITOR</text>
-      <text x="975" y="611" fill="#a5b2cf" font-size="12.5" text-anchor="middle">⑨ audit fsync BEFORE executing (write tools)</text>
-      <text x="975" y="629" fill="#a5b2cf" font-size="12.5" text-anchor="middle">→ forward re-encoded call to tool server</text>
+      <text x="975" y="611" fill="#a5b2cf" font-size="12.5" text-anchor="middle">⑨ audit fsync + X-Idempotency-Key BEFORE exec</text>
+      <text x="975" y="629" fill="#a5b2cf" font-size="12.5" text-anchor="middle">mTLS forward · post-send err → outcome_unknown</text>
 
       <!-- Step-up approved -> Allow/Monitor -->
       <line x1="765" y1="602" x2="802" y2="602" stroke="#4f8cff" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#p-blue)"/>
@@ -437,10 +438,10 @@
       <line x1="975" y1="644" x2="975" y2="664" stroke="#2fbf71" stroke-width="2.5" marker-end="url(#p-green)"/>
       <rect x="810" y="670" width="330" height="72" rx="12" fill="#0f2b26" stroke="#2fbf71"/>
       <text x="975" y="698" fill="#7fe7b0" font-weight="700" font-size="14.5" text-anchor="middle">⑩ Gate 1 scan → ⑪ audit + session</text>
-      <text x="975" y="722" fill="#a5b2cf" font-size="12.5" text-anchor="middle">pass / label / sanitise / withhold, then log</text>
+      <text x="975" y="722" fill="#a5b2cf" font-size="12.5" text-anchor="middle">pass / label / sanitise / withhold · sanitise errors</text>
 
       <!-- Footnote cleanly below everything -->
-      <text x="600" y="776" fill="#a5b2cf" font-size="13" text-anchor="middle">Non-tool methods (tools/list, lifecycle) still pass identity &amp; protocol checks; tools/list only returns pinned, allowed tools. Unknown methods: denied.</text>
+      <text x="600" y="776" fill="#a5b2cf" font-size="12.5" text-anchor="middle">Non-tool methods (tools/list, resources/templates/list, prompts, initial instructions) are also scanned &amp; pinned; upstream errors are sanitised before returning.</text>
     </g>
   </svg>
   <p class="cap"><b>Colour code:</b> blue = identity &amp; protocol · red = Gate 2 outbound checks · amber = final decision · green = execution + Gate 1 response scan.</p>
@@ -460,7 +461,7 @@
     <g font-size="14">
       <!-- Top note cleanly inside left area -->
       <rect x="30" y="24" width="670" height="44" rx="8" fill="#172242" stroke="#273763"/>
-      <text x="365" y="51" fill="#a5b2cf" font-size="12.5" text-anchor="middle">Classifier timeout: reads degrade to MONITOR + session marked untrusted · write/admin results are WITHHELD.</text>
+      <text x="365" y="51" fill="#a5b2cf" font-size="12" text-anchor="middle">Fail closed: truncated payloads are withheld · ML timeout degrades reads to MONITOR and blocks/withholds writes &amp; admin.</text>
 
       <!-- Left pipeline: Result -> Normalise -> Chunk -->
       <rect x="30" y="150" width="185" height="114" rx="12" fill="#172242" stroke="#273763"/>
@@ -541,7 +542,7 @@
     <li><b>Session-context raises (capped at STEP-UP):</b> session saw untrusted content + egress/admin (+1) · low trust + non-read (+1) · Restricted taint heading external (at least STEP-UP) · quarantined trust + admin → BLOCK · step-up fatigue cap hit → BLOCK.</li>
     <li><b>Final = stricter(policy floor, risk zone).</b> High trust can soften a scored STEP-UP to MONITOR on safe reads — but <b>never</b> weakens a policy block, hard tripwire, Restricted data, or admin action.</li>
   </ol>
-  <div class="callout"><b>How step-up stays safe:</b> the human approver receives only <code>args_sha256</code>, the argument <i>shape</i> (keys/types), data class, risk score, and rule IDs — never raw secrets. Approval binds to that exact hash: change one byte and the approval is void. Denied or timed out → BLOCK + trust drops.</div>
+  <div class="callout"><b>How step-up stays safe:</b> over mTLS (<code>CN=broker</code>), the human approver receives only <code>args_sha256</code>, argument <i>shape</i> (keys/types), data class, risk score, and rule IDs — never raw secrets. If approved, the approver returns an <b>Ed25519-signed, field-bound, single-use receipt</b> verified against <code>approver-sign.pub</code>. Change one byte or replay a receipt and it's rejected. Denied or timed out → BLOCK + trust drops.</div>
   <h3>Request-side detectors feeding the ladder</h3>
   <table>
     <tr><th>Detector family</th><th>What it catches</th></tr>
@@ -627,9 +628,9 @@ flows:
     external_only: true
     action: BLOCK</pre>
   <div class="grid">
-    <div class="card"><h4>✍️ Signed (Ed25519 / DSSE)</h4><p>The operator signing key lives off the broker host. Unsigned or older-version bundles are rejected so nobody can roll back to a weaker policy.</p></div>
-    <div class="card"><h4>🔥 Zero-downtime hot reload</h4><p>Broker polls every 1 s, verifies the signature, compiles a new immutable snapshot, and swaps it atomically (<code>atomic.Pointer</code>). In-flight calls finish on their old snapshot.</p></div>
-    <div class="card"><h4>📌 Tool pinning (rug-pull guard)</h4><p>Every tool definition is SHA-256 pinned at startup. Any silent change hides the tool from <code>tools/list</code> and blocks calls until an operator reviews the diff and signs a new pin.</p></div>
+    <div class="card"><h4>✍️ Signed + Anti-Rollback (Ed25519 / DSSE)</h4><p>The signing key lives offline in <code>zt_issuer_keys</code> (never mounted into the broker). On startup, the broker recovers the highest policy version &amp; digest from the verified audit chain — blocking replay of older valid bundles.</p></div>
+    <div class="card"><h4>🔥 Zero-downtime hot reload</h4><p>Broker polls every 1 s, verifies the signature + monotonic version, revalidates instructions, compiles an immutable snapshot, and swaps it atomically (<code>atomic.Pointer</code>). In-flight calls finish on their old snapshot.</p></div>
+    <div class="card"><h4>📌 Server-scoped tool pinning (rug-pull guard)</h4><p>Every tool definition is SHA-256 pinned per upstream server (e.g. <code>server: core</code>, <code>server: hr</code> in Multi-MCP). Any silent change hides the tool from <code>tools/list</code> and blocks calls until an operator signs a new pin.</p></div>
     <div class="card"><h4>🧪 30 declarative policy tests</h4><p><code>policy/tests/acme_policy_test.yaml</code> tests the rulebook like code as part of <code>make check</code>.</p></div>
   </div>
 </section>
@@ -644,7 +645,7 @@ flows:
       <marker id="e-cyan" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#2ec5d3"/></marker>
     </defs>
     <g font-size="13.5">
-      <text x="600" y="34" fill="#a5b2cf" font-size="13.5" text-anchor="middle">Records store hashes &amp; shapes — never raw secrets. For write tools, “call_dispatched” is fsync'd BEFORE the tool executes.</text>
+      <text x="600" y="34" fill="#a5b2cf" font-size="13" text-anchor="middle">Two-phase audit: write tools fsync “call_dispatched” BEFORE exec, then a completion record — unmatched dispatches are flagged.</text>
 
       <!-- Centered 3 records: 120..390, 465..735, 810..1080 -->
       <rect x="120" y="56" width="270" height="96" rx="12" fill="#172242" stroke="#273763"/>
@@ -668,12 +669,12 @@ flows:
       <!-- Merkle checkpoint -> Witness -->
       <rect x="120" y="206" width="445" height="86" rx="12" fill="#241633" stroke="#a06bff" stroke-width="1.5"/>
       <text x="342" y="236" fill="#c9a7ff" font-weight="700" text-anchor="middle">MERKLE CHECKPOINT (every N records / 5 s)</text>
-      <text x="342" y="258" fill="#a5b2cf" font-size="12.5" text-anchor="middle">root hash of the chain so far · signed by broker (Ed25519)</text>
-      <text x="342" y="276" fill="#a5b2cf" font-size="12.5" text-anchor="middle">sent over Unix socket to witness sidecar</text>
+      <text x="342" y="258" fill="#a5b2cf" font-size="12.5" text-anchor="middle">signed by broker (Ed25519) · 64-record group commit in scale</text>
+      <text x="342" y="276" fill="#a5b2cf" font-size="12.5" text-anchor="middle">broker verifies witness cosig against witness.pub; fail → /readyz 503</text>
 
       <rect x="635" y="206" width="445" height="86" rx="12" fill="#13272e" stroke="#2ec5d3" stroke-width="1.5"/>
-      <text x="857" y="236" fill="#7fe3f0" font-weight="700" text-anchor="middle">zt-witness CO-SIGNS (separate container/key/UID)</text>
-      <text x="857" y="258" fill="#a5b2cf" font-size="12.5" text-anchor="middle">verifies checkpoint → appends to its own state</text>
+      <text x="857" y="236" fill="#7fe3f0" font-weight="700" text-anchor="middle">zt-witness CO-SIGNS (network: none · UID 65533)</text>
+      <text x="857" y="258" fill="#a5b2cf" font-size="12.5" text-anchor="middle">owns anchor/ dir (broker reads RO on restart to recover state)</text>
       <text x="857" y="276" fill="#a5b2cf" font-size="12.5" text-anchor="middle">a forked history (split-view) cannot match both signatures</text>
 
       <path d="M 945 152 L 945 178 L 342 178 L 342 198" fill="none" stroke="#a06bff" stroke-width="2" marker-end="url(#e-purple)"/>
@@ -681,7 +682,7 @@ flows:
 
       <!-- Verifier bar -->
       <rect x="120" y="318" width="960" height="38" rx="10" fill="#0f2b26" stroke="#2fbf71"/>
-      <text x="600" y="342" fill="#7fe7b0" font-size="13.5" text-anchor="middle">zt-verify (offline): recomputes chain + both signatures → catches modify · delete · insert · reorder · truncate (5/5)</text>
+      <text x="600" y="342" fill="#7fe7b0" font-size="13" text-anchor="middle">zt-verify &amp; SOC: recompute chain + witness cosigs + unmatched dispatches → catches modify · delete · insert · reorder · truncate (5/5)</text>
     </g>
   </svg>
   <p class="cap"><b>Same events, three audiences:</b> auditors get the signed chain; monitoring gets Prometheus <code>/metrics</code> + OpenTelemetry traces; operators get the SOC console, which re-verifies the chain every 5 seconds.</p>
@@ -766,14 +767,15 @@ flows:
     <tr><td><code>cmd/acmesim*</code> + <code>sim/</code></td><td>Simulated enterprise: 26 tools, data generator, JWT issuer, demo approver (test world only)</td></tr>
     <tr><td><code>internal/core</code></td><td>Shared types only (<code>Call</code>, <code>Signal</code>, <code>Verdict</code>, <code>Outcome</code>) — zero I/O</td></tr>
     <tr><td><code>internal/gateway</code></td><td><b>The pipeline</b> — <code>gateway.go</code> stages 1–3, <code>call.go</code> stages 4–11, <code>pins.go</code> rug-pull guard</td></tr>
-    <tr><td><code>internal/identity</code></td><td>JWT/JWKS verification + replay cache</td></tr>
-    <tr><td><code>internal/policy</code></td><td>YAML loader, DSSE signing, linter, <code>Evaluate</code>/<code>EvaluateFlows</code>, atomic hot-reload</td></tr>
-    <tr><td><code>internal/detect</code></td><td>Detector engine + <code>normalize · structural · chunk · embed · classifier · dlp · taint · fields</code></td></tr>
+    <tr><td><code>internal/identity</code></td><td>JWT/JWKS verification (live atomic reload) + RFC 8705 <code>cnf.x5t#S256</code> cert binding + replay cache</td></tr>
+    <tr><td><code>internal/policy</code></td><td>YAML loader, DSSE signing, anti-rollback floor, <code>Evaluate</code>/<code>EvaluateFlows</code>, atomic hot-reload</td></tr>
+    <tr><td><code>internal/detect</code></td><td>Detector engine + <code>normalize · structural · chunk · embed · classifier · dlp · taint · fields</code> (fail-closed on truncation)</td></tr>
     <tr><td><code>internal/decide</code></td><td>Priority verdict ladder &amp; trust rules (§06)</td></tr>
-    <tr><td><code>internal/session</code></td><td>Taint ledger · adaptive trust Beta(α, β) · flagged destinations (§07)</td></tr>
-    <tr><td><code>internal/audit</code></td><td>Hash chain · Merkle checkpoints · witness client · OCSF events</td></tr>
-    <tr><td><code>internal/approve · quarantine · upstream · transport · telemetry · config · analysis</code></td><td>Approver client · quarantine store · tool-server client (circuit breaker) · HTTP/stdio · metrics/traces · env config · detect+decide constructor</td></tr>
-    <tr><td><code>policy/ · deploy/ · bench/ · soc/ · techspec/ · train/</code></td><td>Rulebooks · Docker &amp; model locks · eval suites · dashboard · specs · ML training data</td></tr>
+    <tr><td><code>internal/session</code></td><td>Bounded taint ledger · adaptive trust Beta(α, β) · flagged destinations (§07)</td></tr>
+    <tr><td><code>internal/audit</code></td><td>Hash chain · two-phase reconciliation · group commit · Merkle checkpoints · witness anchor recovery</td></tr>
+    <tr><td><code>internal/approve · tlsutil · quarantine · upstream · transport</code></td><td>Signed step-up receipts · TLS 1.3/mTLS · quarantine store · Multi-MCP upstream + circuit breaker · HTTP/<code>MultiHTTPServer</code>/admin/stdio</td></tr>
+    <tr><td><code>internal/sandbox · telemetry · config · analysis</code></td><td>Hardened Sentinel Go adapter · metrics/HTTPS OTLP · <code>ZT_STRICT_MODE</code> &amp; 0600 key-mode checks · detect+decide wiring</td></tr>
+    <tr><td><code>policy/ · deploy/ · bench/ · soc/ · techspec/ · train/</code></td><td>Rulebooks (<code>acme.yaml</code>, <code>acme.multimcp.yaml</code>) · Compose base/scale/multimcp + Nginx L4 · evals · TLS SOC · specs · ML data</td></tr>
   </table>
   <div class="callout warn"><b>Architecture is enforced by tests</b> (<code>internal/archcheck</code>): production packages can never import the test world (<code>sim/</code>, <code>bench/</code>), and pure packages (<code>core</code>, <code>jsonrpc</code>, <code>mcp</code>, <code>decide</code>) do zero I/O.</div>
   <h3>Why Go?</h3>
@@ -797,12 +799,16 @@ flows:
     <tr><td>Audit tamper suite</td><td><b>5/5</b> modes caught (modify / delete / insert / reorder / truncate)</td></tr>
     <tr><td>Threat-model controls</td><td>143 / 145 built · 2 partial · 0 missing</td></tr>
   </table>
-  <div class="callout warn"><b>Honest limits (good to mention upfront):</b> ML layers run on strict time budgets (classifier timeout degrades reads to MONITOR and withholds write/admin results); thresholds are tuned per channel (a quarantined <code>structuredContent</code> field's plain-text mirror can occasionally sit below its own threshold); Arcus only governs MCP tool calls/results, not out-of-band channels; demo keys live in the Compose stack for convenience (production keeps signing keys off-host).</div>
+  <div class="callout warn"><b>Honest limits (good to mention upfront):</b> ML layers run on strict time budgets (classifier timeout degrades reads to MONITOR and blocks/withholds writes &amp; admin); thresholds are tuned per channel (a quarantined <code>structuredContent</code> field's plain-text mirror can occasionally sit below its own threshold); Arcus only governs MCP tool calls/results, not out-of-band channels; in Compose demos, offline CA/issuer keys live in the isolated <code>zt_issuer_keys</code> volume (never mounted into runtime services) and production replaces <code>issuer-init</code> with an external HSM/KMS.</div>
   <h3>Run it yourself</h3>
-  <pre>sh scripts/demo.sh            # full stack + 7 live calls covering every verdict
+  <pre>sh scripts/demo.sh            # full zero-trust stack (mTLS + ZT_STRICT_MODE) + 7 live calls
 sh scripts/demo-theatre.sh    # 4 attack scenarios + live audit-tamper detection
 sh scripts/demo-pins.sh       # rug-pull → BLOCK → signed re-approval, zero restarts
-# SOC console → http://127.0.0.1:8090/console</pre>
+# 50-agent scale mode (Nginx L4 + 4 ONNX workers + 64-record group commit):
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml up -d
+# Multi-MCP mode (/mcp/core + /mcp/hr with server-scoped pins):
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml -f deploy/docker-compose.multimcp.yml up -d
+# SOC console → https://127.0.0.1:8090/console</pre>
   <h3>Suggested reading order in the code</h3>
   <p><code>cmd/broker/main.go</code> (wiring) → <code>internal/gateway/call.go</code> (pipeline) → <code>internal/decide/decide.go</code> (verdict ladder) → <code>internal/detect/engine.go</code> + <code>response.go</code> (Gate 1) → <code>policy/acme.yaml</code> → specs in <code>techspec/</code>. Editable guide: <code>LEARN_ARCUS.md</code> · Draggable diagram: <code>arcus-architecture.excalidraw</code>.</p>
 </section>
