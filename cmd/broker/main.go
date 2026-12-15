@@ -100,7 +100,8 @@ func run() error {
 		}
 	}
 	store, rec, err := policy.NewStore(policy.StoreConfig{Path: cfg.Policy.Path, PubkeyPath: cfg.Policy.PubkeyPath,
-		PollInterval: cfg.Policy.PollInterval, AllowUnsigned: cfg.Policy.AllowUnsigned, OnReload: onReload})
+		PollInterval: cfg.Policy.PollInterval, AllowUnsigned: cfg.Policy.AllowUnsigned,
+		MinVersion: auditor.MaxPolicyVersion(), OnReload: onReload})
 	if err != nil {
 		return fmt.Errorf("policy: %w", err)
 	}

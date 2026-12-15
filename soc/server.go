@@ -28,12 +28,14 @@ var assetFS embed.FS
 
 // Options configures the dashboard process (cmd/zt-soc parses the flags).
 type Options struct {
-	AuditPath     string
-	PubkeyPath    string
-	CheckpointDir string
-	MetricsURL    string
-	Logger        *slog.Logger
-	PollInterval  time.Duration
+	AuditPath         string
+	PubkeyPath        string
+	CheckpointDir     string
+	WitnessPubkeyPath string
+	AnchorDir         string
+	MetricsURL        string
+	Logger            *slog.Logger
+	PollInterval      time.Duration
 }
 
 // Server wires the tailer, the in-memory store, the verifier and the HTTP API.
@@ -59,7 +61,7 @@ func New(opts Options) (*Server, error) {
 	}
 	return &Server{
 		store:     newStore(),
-		integrity: newIntegrityChecker(opts.AuditPath, opts.PubkeyPath, opts.CheckpointDir),
+		integrity: newIntegrityChecker(opts.AuditPath, opts.PubkeyPath, opts.CheckpointDir, opts.WitnessPubkeyPath, opts.AnchorDir),
 		metrics:   newMetricsFetcher(opts.MetricsURL),
 		opts:      opts,
 		log:       log,

@@ -246,6 +246,193 @@ func TestWitnessRejectsPermissiveKeyModes(t *testing.T) {
 	}
 }
 
+func TestWitnessAnchorDirPersistsCosignedCheckpoint(t *testing.T) {
+	dir := t.TempDir()
+	brokerSkey, brokerVkey, err := audit.GenerateKeypair("zerotrust-broker-k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	witnessSkey, witnessVkey, err := audit.GenerateKeypair("zerotrust-witness-w1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	brokerKeyPath := filepath.Join(dir, "broker.key")
+	brokerPubPath := filepath.Join(dir, "broker.pub")
+	witnessKeyPath := filepath.Join(dir, "witness.key")
+	witnessPubPath := filepath.Join(dir, "witness.pub")
+	statePath := filepath.Join(dir, "witness.state")
+	anchorDir := filepath.Join(dir, "anchor")
+	writeFile(t, brokerKeyPath, brokerSkey)
+	writeFile(t, brokerPubPath, brokerVkey)
+	writeFile(t, witnessKeyPath, witnessSkey)
+	writeFile(t, witnessPubPath, witnessVkey)
+
+	srv, err := NewServer(witnessKeyPath, brokerPubPath, statePath, nil)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	srv.anchorDir = anchorDir
+
+	brokerSigner, err := note.NewSigner(brokerSkey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merkle := audit.NewMerkleTree()
+	var head audit.Hash
+	head[0] = 1
+	if _, _, err := merkle.Append(head); err != nil {
+		t.Fatal(err)
+	}
+	root, err := merkle.Root()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := audit.SignCheckpoint(audit.CheckpointOrigin("broker-anchor-test"), 1, root, head, brokerSigner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := srv.HandleRequest(audit.WitnessRequest{Checkpoint: string(cp), OldSize: 0})
+	if !resp.OK {
+		t.Fatalf("HandleRequest rejected checkpoint: %s", resp.Error)
+	}
+
+	brokerVerifiers, err := audit.LoadVerifiers(brokerPubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	witnessVerifiers, err := audit.LoadVerifiers(witnessPubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"000000000001.ckpt", "latest.ckpt"} {
+		raw, err := os.ReadFile(filepath.Join(anchorDir, name))
+		if err != nil {
+			t.Fatalf("anchor checkpoint %s missing: %v", name, err)
+		}
+		parsed, err := audit.VerifyCheckpoint(raw, brokerVerifiers, witnessVerifiers)
+		if err != nil {
+			t.Fatalf("anchor checkpoint %s failed verification: %v", name, err)
+		}
+		if len(parsed.WitnessSigs) == 0 || parsed.WitnessSigs[0].Name != "zerotrust-witness-w1" {
+			t.Fatalf("anchor checkpoint %s missing witness cosignature: %+v", name, parsed.WitnessSigs)
+		}
+	}
+}
+
+func TestWitnessRestartRecoveryPreservesLastWitnessedSize(t *testing.T) {
+	dir := t.TempDir()
+	brokerSkey, brokerVkey, err := audit.GenerateKeypair("zerotrust-broker-k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	witnessSkey, witnessVkey, err := audit.GenerateKeypair("zerotrust-witness-w1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	brokerKeyPath := filepath.Join(dir, "broker.key")
+	brokerPubPath := filepath.Join(dir, "broker.pub")
+	witnessKeyPath := filepath.Join(dir, "witness.key")
+	witnessPubPath := filepath.Join(dir, "witness.pub")
+	statePath := filepath.Join(dir, "witness.state")
+	writeFile(t, brokerKeyPath, brokerSkey)
+	writeFile(t, brokerPubPath, brokerVkey)
+	writeFile(t, witnessKeyPath, witnessSkey)
+	writeFile(t, witnessPubPath, witnessVkey)
+
+	sockDir, err := os.MkdirTemp("/tmp", "ztw-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "w.sock")
+
+	srv, err := NewServer(witnessKeyPath, brokerPubPath, statePath, nil)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, ln) }()
+
+	logPath := filepath.Join(dir, "audit.jsonl")
+	ckptDir := filepath.Join(dir, "checkpoints")
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	cfg := audit.WriterConfig{
+		Path:               logPath,
+		KeyPath:            brokerKeyPath,
+		CheckpointDir:      ckptDir,
+		CheckpointRecords:  5,
+		CheckpointInterval: time.Hour,
+		WitnessSock:        sockPath,
+		WitnessPubkeyPath:  witnessPubPath,
+		BrokerID:           "broker-restart-test",
+		Clock:              func() time.Time { return now },
+	}
+	appendN := func(w *audit.Writer, n int) {
+		t.Helper()
+		for i := 0; i < n; i++ {
+			if _, err := w.Append(context.Background(), core.AuditInput{
+				Kind:      core.KindCallCompleted,
+				MCPMethod: "tools/call",
+				Verdict:   &core.Verdict{Outcome: core.Allow},
+				Outcome:   core.OutcomeExecuted,
+			}); err != nil {
+				t.Fatalf("Append: %v", err)
+			}
+		}
+	}
+
+	w1, err := audit.Open(cfg)
+	if err != nil {
+		t.Fatalf("Open first writer: %v", err)
+	}
+	appendN(w1, 5)
+	if err := w1.Close(context.Background()); err != nil {
+		t.Fatalf("Close first writer: %v", err)
+	}
+	srv.mu.Lock()
+	firstSize := srv.lastSize
+	srv.mu.Unlock()
+	if firstSize != 5 {
+		t.Fatalf("witness lastSize after first run = %d, want 5", firstSize)
+	}
+
+	// Restart the broker against the same log/checkpoints; it must resume from witnessed size 5.
+	w2, err := audit.Open(cfg)
+	if err != nil {
+		t.Fatalf("Open restarted writer: %v", err)
+	}
+	appendN(w2, 5)
+	if err := w2.Close(context.Background()); err != nil {
+		t.Fatalf("Close restarted writer: %v", err)
+	}
+	srv.mu.Lock()
+	secondSize := srv.lastSize
+	srv.mu.Unlock()
+	if secondSize != 10 {
+		t.Fatalf("witness lastSize after restart = %d, want 10 (consistency proof rejected)", secondSize)
+	}
+
+	rep, err := audit.Verify(audit.VerifyOptions{
+		LogPath:           logPath,
+		PubkeyPath:        brokerPubPath,
+		CheckpointDir:     ckptDir,
+		WitnessPubkeyPath: witnessPubPath,
+		AnchorPath:        statePath,
+	})
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if rep.ExitCode != 0 || rep.CheckpointsVerified != 2 || !rep.AnchorVerified || rep.LatestWitness != "zerotrust-witness-w1" {
+		t.Fatalf("expected 2 witness-cosigned checkpoints after restart, got %+v", rep)
+	}
+}
+
 func writeFile(t *testing.T, path, contents string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(contents+"\n"), 0o600); err != nil {

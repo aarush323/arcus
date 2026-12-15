@@ -67,6 +67,9 @@ type UpstreamRequest struct {
 	// TraceParent is the W3C traceparent for the upstream hop ("" without trace context): the broker's span when
 	// tracing is on, else the agent's relayed unchanged. tracestate is never sent upstream (PROXY D17).
 	TraceParent string
+	// OperationID is a broker-generated globally unique idempotency key for non-read calls ("" for reads and
+	// non-tool requests), forwarded as X-Idempotency-Key over HTTP and params._meta["io.zerotrust/operation_id"].
+	OperationID string
 }
 
 // UpstreamResponse is the final answer of the upstream to one request.

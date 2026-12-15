@@ -141,8 +141,11 @@ func (g *Gateway) forward(ctx context.Context, rc *reqCtx, m *jsonrpc.Message, o
 	}
 	tp := traceParent(ctx)
 	fwd.Params = g.withMetaTraceParent(fwd.Params, tp)
+	if rc.opID != "" {
+		fwd.Params = withMetaOperationID(fwd.Params, rc.opID)
+	}
 	resp, err := g.d.Upstream.Send(ctx, UpstreamRequest{Principal: rc.principal, Era: rc.era, Session: session, Msg: &fwd, Header: upstreamHeaders(rc.era, &fwd),
-		TraceParent: tp}, onNotify)
+		TraceParent: tp, OperationID: rc.opID}, onNotify)
 	if err != nil {
 		return resp, err
 	}
@@ -162,6 +165,18 @@ func responseChannel(src core.Channel) core.Channel {
 	return src
 }
 
+const metaOperationID = jsonrpc.ReservedMetaPrefix + "operation_id"
+
+// withMetaOperationID injects params._meta["io.zerotrust/operation_id"] for non-read calls.
+func withMetaOperationID(params jsontext.Value, opID string) jsontext.Value {
+	if opID == "" {
+		return params
+	}
+	return rewriteMeta(params, func(meta map[string]jsontext.Value) {
+		meta[metaOperationID] = marshal(opID)
+	})
+}
+
 // refusal builds the PROXY D9 tools/call refusal: an isError result the model can read and a program can parse.
 func refusal(era core.Era, v core.Verdict, decisionID string) jsontext.Value {
 	body := marshal(map[string]string{
@@ -178,6 +193,60 @@ func refusal(era core.Era, v core.Verdict, decisionID string) jsontext.Value {
 		"content": []any{map[string]any{"type": "text", "text": string(body)}},
 		"isError": true,
 		"_meta":   map[string]any{jsonrpc.ReservedMetaPrefix + "verdict": verdictMeta(v, decisionID)},
+	}
+	if era.Stateless {
+		res["resultType"] = "complete"
+	}
+	return marshal(res)
+}
+
+// outcomeUnknown builds a post-dispatch MCP isError response for a non-read call whose final execution outcome
+// could not be confirmed (e.g. upstream timeout/error or completion audit failure).
+func outcomeUnknown(era core.Era, code, reason, decisionID, opID string, v core.Verdict) jsontext.Value {
+	body := marshal(map[string]any{
+		"status":       "outcome_unknown",
+		"outcome":      "unknown",
+		"code":         code,
+		"reason":       reason,
+		"hint":         "Do not retry blindly; the action may have already executed. Reconcile using decision_id/operation_id.",
+		"decision_id":  decisionID,
+		"operation_id": opID,
+		"do_not_retry": true,
+	})
+	vm := verdictMeta(v, decisionID)
+	vm["outcome"] = "unknown"
+	vm["operation_id"] = opID
+	res := map[string]any{
+		"content": []any{map[string]any{"type": "text", "text": string(body)}},
+		"isError": true,
+		"_meta":   map[string]any{jsonrpc.ReservedMetaPrefix + "verdict": vm},
+	}
+	if era.Stateless {
+		res["resultType"] = "complete"
+	}
+	return marshal(res)
+}
+
+// executedWithheld builds a post-execution MCP isError response for a non-read call that already executed
+// upstream, but whose response output was withheld by the security broker.
+func executedWithheld(era core.Era, v core.Verdict, decisionID, opID string) jsontext.Value {
+	body := marshal(map[string]any{
+		"status":       "executed_output_withheld",
+		"outcome":      "executed_withheld",
+		"code":         v.Agent.Code,
+		"reason":       v.Agent.Reason,
+		"hint":         "The action already executed upstream, but its output was withheld. Do not retry the write.",
+		"decision_id":  decisionID,
+		"operation_id": opID,
+		"do_not_retry": true,
+	})
+	vm := verdictMeta(v, decisionID)
+	vm["outcome"] = "executed_withheld"
+	vm["operation_id"] = opID
+	res := map[string]any{
+		"content": []any{map[string]any{"type": "text", "text": string(body)}},
+		"isError": true,
+		"_meta":   map[string]any{jsonrpc.ReservedMetaPrefix + "verdict": vm},
 	}
 	if era.Stateless {
 		res["resultType"] = "complete"

@@ -66,6 +66,11 @@ type StepResult struct {
 	rawText         string   // extracted content text (not serialized)
 }
 
+// ClearRaw clears raw response bodies (which include random decision IDs) for determinism comparisons.
+func (s *StepResult) ClearRaw() {
+	s.RawSnippet, s.rawBody, s.rawText = "", "", ""
+}
+
 // CaseResult is the outcome of executing one Case under a single approver mode.
 type CaseResult struct {
 	ID              string               `json:"id"`

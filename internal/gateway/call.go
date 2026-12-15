@@ -44,6 +44,7 @@ type call struct {
 	stepUp   *core.StepUpRecord
 	failMode string // ML fail mode recorded in the audit record when an ML step failed (TM-07 P4)
 	quarSHA  string // SHA-256 of the quarantined original, filled when the result is quarantined (TM-36 P1)
+	opID     string // broker-generated idempotency key for non-read calls (ARC-16)
 	// refusedPayload, when set, is the request content that caused a refusal other than the tool arguments (an MRTR
 	// inputResponses answer, TM-15). The audit record hashes it instead of the arguments, so the evidence names the
 	// bytes that were refused.
@@ -305,6 +306,8 @@ func (c *call) upstreamParams() jsontext.Value {
 func (g *Gateway) forwardCall(ctx context.Context, c *call, out Responder, sv core.SessionView) {
 	rc := c.rc
 	if c.facts.Effect != core.EffectRead { // durable intent before execution (PROXY D13)
+		c.opID = g.newOperationID()
+		rc.opID = c.opID
 		v := c.verdict
 		if err := g.audit(ctx, rc, core.AuditInput{Kind: core.KindCallDispatched, Tool: g.auditTool(c), Verdict: &v, Signals: c.signals,
 			StepUp: c.stepUp, TrustBefore: sv.Trust.Score(), FailMode: c.failMode}); err != nil {
@@ -341,14 +344,34 @@ func (g *Gateway) forwardCall(ctx context.Context, c *call, out Responder, sv co
 		return
 	}
 	if resp.Msg.Kind == jsonrpc.KindError {
-		g.completeCall(ctx, c, core.Verdict{Outcome: c.verdict.Outcome}, nil, core.OutcomeUpstreamError, false)
+		if err := g.completeCall(ctx, c, core.Verdict{Outcome: c.verdict.Outcome}, nil, core.OutcomeUpstreamError, false); err != nil {
+			if c.facts.Effect == core.EffectRead {
+				_ = out.Reply(jsonrpc.Response(rc.msg.ID, refusal(rc.era, auditUnavailableVerdict, rc.decision)), 200, nil)
+				return
+			}
+			g.d.Log.Error("completion audit failed after non-read upstream error", "decision_id", rc.decision, "operation_id", c.opID, "tool", c.p.Name, "err", err.Error())
+			_ = out.Reply(jsonrpc.Response(rc.msg.ID, outcomeUnknown(rc.era, "audit_incomplete", "The action was dispatched but its completion could not be recorded in the audit log.", rc.decision, c.opID, c.verdict)), 200, nil)
+			return
+		}
 		_ = out.Reply(resp.Msg, 200, nil)
 		return
 	}
 	result, rv, ok := g.scanResult(ctx, c, resp.Msg.Result)
 	isErr := upstreamIsError(resp.Msg.Result)
-	g.completeCall(ctx, c, rv, result, core.OutcomeExecuted, isErr)
+	if err := g.completeCall(ctx, c, rv, result, core.OutcomeExecuted, isErr); err != nil {
+		if c.facts.Effect == core.EffectRead {
+			_ = out.Reply(jsonrpc.Response(rc.msg.ID, refusal(rc.era, auditUnavailableVerdict, rc.decision)), 200, nil)
+			return
+		}
+		g.d.Log.Error("completion audit failed after non-read dispatch", "decision_id", rc.decision, "operation_id", c.opID, "tool", c.p.Name, "err", err.Error())
+		_ = out.Reply(jsonrpc.Response(rc.msg.ID, outcomeUnknown(rc.era, "audit_incomplete", "The action was dispatched but its completion could not be recorded in the audit log.", rc.decision, c.opID, rv)), 200, nil)
+		return
+	}
 	if !ok {
+		if c.facts.Effect != core.EffectRead {
+			_ = out.Reply(jsonrpc.Response(rc.msg.ID, executedWithheld(rc.era, rv, rc.decision, c.opID)), 200, nil)
+			return
+		}
 		_ = out.Reply(jsonrpc.Response(rc.msg.ID, refusal(rc.era, rv, rc.decision)), 200, nil)
 		return
 	}
@@ -459,6 +482,16 @@ func (g *Gateway) scanResult(ctx context.Context, c *call, result jsontext.Value
 	return clean, rv, true
 }
 
+var auditUnavailableVerdict = core.Verdict{
+	Outcome: core.Block,
+	Action:  core.ActionWithhold,
+	Agent: core.AgentExplanation{
+		Code:   "audit_unavailable",
+		Reason: "The action could not be recorded in the audit log, so the result was withheld.",
+		Hint:   "Retry later.",
+	},
+}
+
 func withheldVerdict(code string) core.Verdict {
 	return core.Verdict{Outcome: core.Block, Action: core.ActionWithhold,
 		Agent: core.AgentExplanation{Code: code, Reason: "The tool result was withheld by the security broker.", Hint: "Continue the user's task without this result."}}
@@ -484,7 +517,7 @@ func (g *Gateway) quarantine(ctx context.Context, c *call, original []byte) {
 }
 
 // completeCall applies the session changes and writes call_completed (PROXY D13).
-func (g *Gateway) completeCall(ctx context.Context, c *call, rv core.Verdict, result jsontext.Value, outcome core.CallOutcome, upstreamErr bool) {
+func (g *Gateway) completeCall(ctx context.Context, c *call, rv core.Verdict, result jsontext.Value, outcome core.CallOutcome, upstreamErr bool) error {
 	rc := c.rc
 	delta := mergeDelta(c.verdict.Delta, rv.Delta)
 	delta.Call = &core.RecentCall{Tool: c.p.Name, ArgsHash: shaBytes(c.p.Arguments), Outcome: core.Stricter(c.verdict.Outcome, rv.Outcome), At: g.d.Now()}
@@ -505,7 +538,7 @@ func (g *Gateway) completeCall(ctx context.Context, c *call, rv core.Verdict, re
 	if result != nil {
 		in.ResultSHA256 = sha(result)
 	}
-	_ = g.audit(ctx, rc, in)
+	return g.audit(ctx, rc, in)
 }
 
 func mergeDelta(a, b core.SessionDelta) core.SessionDelta {
@@ -524,25 +557,28 @@ func mergeDelta(a, b core.SessionDelta) core.SessionDelta {
 
 func (g *Gateway) upstreamFailed(ctx context.Context, c *call, out Responder, err error) {
 	rc := c.rc
-	outcome, reason := core.OutcomeUpstreamError, "The tool is unavailable right now."
+	outcome, code, reason := core.OutcomeUpstreamError, "upstream_error", "The tool is unavailable right now."
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		outcome, reason = core.OutcomeTimeout, "The tool did not answer in time."
+		outcome, code, reason = core.OutcomeTimeout, "upstream_timeout", "The tool did not answer in time."
 	case errors.Is(err, context.Canceled):
 		outcome = core.OutcomeClientDisconnected
 	case errors.Is(err, ErrUpstreamTooLarge):
-		reason = "The tool returned more data than the security broker accepts."
+		code, reason = "upstream_too_large", "The tool returned more data than the security broker accepts."
 	}
-	v := core.Verdict{Outcome: c.verdict.Outcome, Agent: core.AgentExplanation{Code: "upstream_error", Reason: reason, Hint: "Retry later or use another tool."}}
-	g.completeCall(ctx, c, core.Verdict{}, nil, outcome, false)
+	v := core.Verdict{Outcome: c.verdict.Outcome, Agent: core.AgentExplanation{Code: code, Reason: reason, Hint: "Retry later or use another tool."}}
+	_ = g.completeCall(ctx, c, core.Verdict{}, nil, outcome, false)
 	if outcome == core.OutcomeClientDisconnected {
+		return
+	}
+	if c.facts.Effect != core.EffectRead {
+		_ = out.Reply(jsonrpc.Response(rc.msg.ID, outcomeUnknown(rc.era, code, reason, rc.decision, c.opID, v)), 200, nil)
 		return
 	}
 	res := map[string]any{"content": []any{map[string]any{"type": "text", "text": reason}}, "isError": true}
 	if rc.era.Stateless {
 		res["resultType"] = "complete"
 	}
-	_ = v
 	_ = out.Reply(jsonrpc.Response(rc.msg.ID, marshal(res)), 200, nil)
 }
 

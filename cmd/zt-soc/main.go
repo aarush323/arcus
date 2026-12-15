@@ -36,6 +36,8 @@ func run() error {
 	auditPath := fs.String("audit", "", "path to the active audit.jsonl (read-only)")
 	pubkey := fs.String("pubkey", "", "audit public keyring for chain verification")
 	checkpoints := fs.String("checkpoints", "", "checkpoint directory (default: <audit dir>/checkpoints)")
+	witnessPubkey := fs.String("witness-pubkey", "", "witness public keyring for cosignature verification")
+	anchorDir := fs.String("anchor-dir", "", "witness-owned anchor directory for checkpoint anchoring")
 	metricsURL := fs.String("metrics-url", "", "broker read-only /metrics URL (optional)")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		return err
@@ -48,11 +50,13 @@ func run() error {
 	}
 
 	srv, err := soc.New(soc.Options{
-		AuditPath:     *auditPath,
-		PubkeyPath:    *pubkey,
-		CheckpointDir: *checkpoints,
-		MetricsURL:    *metricsURL,
-		Logger:        slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
+		AuditPath:         *auditPath,
+		PubkeyPath:        *pubkey,
+		CheckpointDir:     *checkpoints,
+		WitnessPubkeyPath: *witnessPubkey,
+		AnchorDir:         *anchorDir,
+		MetricsURL:        *metricsURL,
+		Logger:            slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
 	})
 	if err != nil {
 		return err

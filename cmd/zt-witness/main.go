@@ -34,6 +34,7 @@ type Server struct {
 	signer          note.Signer
 	brokerVerifiers note.Verifiers
 	statePath       string
+	anchorDir       string
 	logger          *slog.Logger
 
 	mu       sync.Mutex
@@ -153,6 +154,11 @@ func (s *Server) HandleRequest(req audit.WitnessRequest) audit.WitnessResponse {
 	if err := s.appendState(cp.Size, string(fullSigned)); err != nil {
 		return audit.WitnessResponse{OK: false, Error: fmt.Sprintf("persist witness state: %v", err)}
 	}
+	if s.anchorDir != "" {
+		if _, err := audit.WriteCheckpointAtomic(s.anchorDir, cp.Size, fullSigned); err != nil {
+			return audit.WitnessResponse{OK: false, Error: fmt.Sprintf("persist witness anchor: %v", err)}
+		}
+	}
 	s.lastSize = cp.Size
 	s.lastRoot = cp.Root
 
@@ -242,15 +248,16 @@ func extractLastSigLine(signedNote []byte) (string, error) {
 }
 
 func main() {
-	var sockPath, keyPath, brokerPubkey, statePath string
+	var sockPath, keyPath, brokerPubkey, statePath, anchorDir string
 	flag.StringVar(&sockPath, "sock", os.Getenv("ZT_WITNESS_SOCK"), "Unix socket path to listen on")
 	flag.StringVar(&keyPath, "key", os.Getenv("ZT_WITNESS_KEY_PATH"), "witness Ed25519 private key path")
 	flag.StringVar(&brokerPubkey, "broker-pubkey", os.Getenv("ZT_WITNESS_BROKER_PUBKEY_PATH"), "trusted broker Ed25519 public keyring path")
 	flag.StringVar(&statePath, "state", os.Getenv("ZT_WITNESS_STATE_PATH"), "append-only witness state file path")
+	flag.StringVar(&anchorDir, "anchor-dir", os.Getenv("ZT_WITNESS_ANCHOR_DIR"), "optional witness-owned checkpoint anchor directory")
 	flag.Parse()
 
 	if sockPath == "" || keyPath == "" || brokerPubkey == "" || statePath == "" {
-		fmt.Fprintln(os.Stderr, "usage: zt-witness --sock <path> --key <path> --broker-pubkey <path> --state <path>")
+		fmt.Fprintln(os.Stderr, "usage: zt-witness --sock <path> --key <path> --broker-pubkey <path> --state <path> [--anchor-dir <dir>]")
 		os.Exit(2)
 	}
 
@@ -260,6 +267,7 @@ func main() {
 		logger.Error("witness init failed", "error", err)
 		os.Exit(1)
 	}
+	srv.anchorDir = anchorDir
 
 	if err := os.MkdirAll(filepath.Dir(sockPath), 0o750); err != nil {
 		logger.Error("mkdir socket dir failed", "error", err)

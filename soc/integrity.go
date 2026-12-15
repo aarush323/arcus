@@ -2,9 +2,7 @@ package soc
 
 import (
 	"context"
-	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,10 +21,12 @@ type integrityChecker struct {
 	ckptDir  string
 }
 
-func newIntegrityChecker(auditPath, pubkeyPath, checkpointDir string) *integrityChecker {
+func newIntegrityChecker(auditPath, pubkeyPath, checkpointDir, witnessPubkeyPath, anchorDir string) *integrityChecker {
 	base := audit.VerifyOptions{
-		PubkeyPath:    pubkeyPath,
-		CheckpointDir: checkpointDir,
+		PubkeyPath:        pubkeyPath,
+		CheckpointDir:     checkpointDir,
+		WitnessPubkeyPath: witnessPubkeyPath,
+		AnchorPath:        anchorDir,
 	}
 	dir := filepath.Dir(auditPath)
 	ckptDir := checkpointDir
@@ -77,11 +77,9 @@ func (c *integrityChecker) refresh() {
 	next.LatestCheckpointSeq = report.LatestCheckpointSeq
 	next.LatestSigner = report.LatestSigner
 	next.LatestWitness = report.LatestWitness
-	// Verify only reports a witness name when a witness keyring is supplied;
-	// the dashboard has no such flag, so also look for the cosignature line in
-	// the signed checkpoint itself.
-	next.WitnessCosigned = report.LatestWitness != "" || hasWitnessCosignature(c.ckptDir)
+	next.WitnessCosigned = report.LatestWitness != ""
 	next.AnchorVerified = report.AnchorVerified
+	next.UnmatchedDispatches = len(report.UnmatchedDispatches)
 	for _, f := range report.Findings {
 		class := string(f.Class)
 		if !containsString(next.Classes, class) {
@@ -137,38 +135,6 @@ func (c *integrityChecker) run(ctx context.Context, interval time.Duration) {
 			c.refresh()
 		}
 	}
-}
-
-// hasWitnessCosignature inspects the latest C2SP checkpoint note for a
-// witness signature line ("— <key name> <base64>").
-func hasWitnessCosignature(dir string) bool {
-	if dir == "" {
-		return false
-	}
-	path := filepath.Join(dir, "latest.ckpt")
-	if _, err := os.Stat(path); err != nil {
-		matches, _ := filepath.Glob(filepath.Join(dir, "*.ckpt"))
-		if len(matches) == 0 {
-			return false
-		}
-		sort.Strings(matches)
-		path = matches[len(matches)-1]
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "— ") && !strings.HasPrefix(line, "- ") {
-			continue
-		}
-		fields := strings.Fields(strings.TrimPrefix(strings.TrimPrefix(line, "—"), "-"))
-		if len(fields) > 0 && strings.Contains(strings.ToLower(fields[0]), "witness") {
-			return true
-		}
-	}
-	return false
 }
 
 func clampDetail(s string) string {

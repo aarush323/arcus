@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aarush323/zscalerthon/internal/audit"
 	"github.com/aarush323/zscalerthon/internal/core"
 	"github.com/aarush323/zscalerthon/internal/policy"
 )
@@ -143,6 +144,131 @@ func TestStoreStaleAndEqualVersionRejectedAndRollbackRing(t *testing.T) {
 	prev, rbRec, err := store.Rollback()
 	if err != nil || prev.BundleVersion != 5 || store.Current().BundleVersion != 5 || rbRec.Trigger != policy.TriggerRollback {
 		t.Fatalf("unexpected rollback: prev=%v rec=%+v err=%v", prev, rbRec, err)
+	}
+}
+
+func TestStorePersistentAntiRollbackAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	auditSkey, _, err := audit.GenerateKeypair("zerotrust-broker-k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	auditKeyPath := filepath.Join(dir, "audit.key")
+	if err := os.WriteFile(auditKeyPath, []byte(auditSkey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "audit.jsonl")
+	ckptDir := filepath.Join(dir, "checkpoints")
+	auditCfg := audit.WriterConfig{
+		Path:              logPath,
+		KeyPath:           auditKeyPath,
+		CheckpointDir:     ckptDir,
+		CheckpointRecords: 100,
+		BrokerID:          "broker-policy-test",
+	}
+	auditor, err := audit.Open(auditCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []int64{3, 5} {
+		if _, err := auditor.Append(context.Background(), core.AuditInput{
+			Kind:          core.KindPolicyReload,
+			EventType:     "policy_reloaded",
+			PolicyVersion: v,
+			PolicyDigest:  strings.Repeat("c", 64),
+			PolicyReload: &core.PolicyReloadRecord{
+				NewVersion: v,
+				NewDigest:  strings.Repeat("c", 64),
+				Trigger:    policy.TriggerStartup,
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A failed higher-version reload must not raise the floor.
+	if _, err := auditor.Append(context.Background(), core.AuditInput{
+		Kind:          core.KindPolicyReload,
+		EventType:     "policy_reload_failed",
+		PolicyVersion: 9,
+		PolicyDigest:  strings.Repeat("d", 64),
+		PolicyReload: &core.PolicyReloadRecord{
+			NewVersion: 9,
+			NewDigest:  strings.Repeat("d", 64),
+			Trigger:    policy.TriggerSIGHUP,
+			Error:      "bundle invalid",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := auditor.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulated broker restart: reopen the existing audit log and recover the version floor.
+	restartedAuditor, err := audit.Open(auditCfg)
+	if err != nil {
+		t.Fatalf("reopen audit log: %v", err)
+	}
+	minVersion := restartedAuditor.MaxPolicyVersion()
+	if minVersion != 5 {
+		t.Fatalf("recovered MaxPolicyVersion = %d, want 5", minVersion)
+	}
+
+	pub, priv, err := policy.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	krBytes, _ := policy.MarshalKeyring(map[string]ed25519.PublicKey{"k1": pub})
+	krPath := filepath.Join(dir, "keyring.json")
+	if err := os.WriteFile(krPath, krBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	polPath := filepath.Join(dir, "bundle.dsse.json")
+	baseYAML := minimalValidYAML()
+	makeVersion := func(v int64) []byte {
+		return []byte(strings.Replace(baseYAML, "bundle_version: 1", fmt.Sprintf("bundle_version: %d", v), 1))
+	}
+
+	// Older valid signed bundle (< recovered N) must fail closed.
+	for _, v := range []int64{4, 3} {
+		signBundleToFile(t, polPath, makeVersion(v), "k1", priv)
+		_, rec, err := policy.NewStore(policy.StoreConfig{
+			Path:       polPath,
+			PubkeyPath: krPath,
+			MinVersion: minVersion,
+		})
+		if !errors.Is(err, policy.ErrStalePolicyVersion) {
+			restartedAuditor.Close(context.Background())
+			t.Fatalf("bundle v%d: expected ErrStalePolicyVersion, got %v", v, err)
+		}
+		if rec.Error == "" {
+			restartedAuditor.Close(context.Background())
+			t.Fatalf("bundle v%d: expected failed reload record", v)
+		}
+	}
+	// Current persisted version N succeeds.
+	signBundleToFile(t, polPath, makeVersion(5), "k1", priv)
+	store, rec, err := policy.NewStore(policy.StoreConfig{
+		Path:       polPath,
+		PubkeyPath: krPath,
+		MinVersion: minVersion,
+	})
+	if err != nil {
+		restartedAuditor.Close(context.Background())
+		t.Fatalf("bundle v5 should load: %v", err)
+	}
+	if store.Current().BundleVersion != 5 || rec.NewVersion != 5 {
+		restartedAuditor.Close(context.Background())
+		t.Fatalf("unexpected active bundle: %d rec=%+v", store.Current().BundleVersion, rec)
+	}
+	// Newer signed version (> N) also succeeds.
+	signBundleToFile(t, polPath, makeVersion(6), "k1", priv)
+	if _, err := store.Reload(policy.TriggerSIGHUP); err != nil {
+		restartedAuditor.Close(context.Background())
+		t.Fatalf("bundle v6 reload should succeed: %v", err)
+	}
+	if err := restartedAuditor.Close(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -54,7 +54,7 @@ var allowedJSONKeys = map[string]bool{
 	"status": true, "verified_seq": true, "head_seq": true,
 	"records_checked": true, "checkpoints_verified": true,
 	"latest_checkpoint_seq": true, "latest_signer": true, "latest_witness": true,
-	"witness_cosigned": true, "anchor_verified": true, "classes": true,
+	"witness_cosigned": true, "unmatched_dispatches": true, "anchor_verified": true, "classes": true,
 	"detail": true, "checked_at": true,
 	// latency
 	"available": true, "source": true, "stages": true, "p50_us": true, "p99_us": true,

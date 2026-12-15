@@ -246,6 +246,7 @@ type IntegrityStatus struct {
 	LatestSigner        string   `json:"latest_signer"`
 	LatestWitness       string   `json:"latest_witness"`
 	WitnessCosigned     bool     `json:"witness_cosigned"`
+	UnmatchedDispatches int      `json:"unmatched_dispatches"`
 	AnchorVerified      bool     `json:"anchor_verified"`
 	Classes             []string `json:"classes"`
 	Detail              string   `json:"detail"`

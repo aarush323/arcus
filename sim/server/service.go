@@ -59,11 +59,34 @@ type Service struct {
 	Injections *Injections
 	MCP        *mcp.Server
 
-	impls    map[string]toolImpl
-	schemas  map[string]schemaPair
-	mu       sync.Mutex
-	counters map[string]int
-	versions []string
+	impls            map[string]toolImpl
+	schemas          map[string]schemaPair
+	mu               sync.Mutex
+	counters         map[string]int
+	versions         []string
+	idemMu           sync.Mutex
+	idempotencyCache map[idempotencyKey]*idempotencyEntry
+}
+
+type idempotencyKey struct {
+	tool string
+	opID string
+}
+
+type idempotencyEntry struct {
+	done chan struct{}
+	res  *mcp.CallToolResult
+	err  error
+}
+
+type idempotencyKeyCtxKey struct{}
+
+// WithIdempotencyKey attaches an operation/idempotency key to ctx.
+func WithIdempotencyKey(ctx context.Context, key string) context.Context {
+	if key == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, idempotencyKeyCtxKey{}, key)
 }
 
 // New loads a store and catalogue, checks that implementations and catalogue
@@ -107,6 +130,7 @@ func New(cfg Config) (*Service, error) {
 	s := &Service{
 		Store: store, Catalog: catalog, Ledger: ledger, Injections: injections,
 		impls: impls, schemas: toolSchemas(), counters: map[string]int{}, versions: versions,
+		idempotencyCache: map[idempotencyKey]*idempotencyEntry{},
 	}
 	opts := &mcp.ServerOptions{
 		Instructions:              injections.Instructions("Acme Global simulated tool server. All records are synthetic."),
@@ -158,9 +182,15 @@ func (s *Service) Handler() http.Handler {
 	stream := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return s.MCP
 	}, &mcp.StreamableHTTPOptions{DisableLocalhostProtection: true, Stateless: s.servesStateless()})
+	withIdempotency := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if key := strings.TrimSpace(r.Header.Get("X-Idempotency-Key")); key != "" {
+			r = r.WithContext(WithIdempotencyKey(r.Context(), key))
+		}
+		stream.ServeHTTP(w, r)
+	})
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", stream)
-	mux.Handle("/", stream)
+	mux.Handle("/mcp", withIdempotency)
+	mux.Handle("/", withIdempotency)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"ok":true,"tools":%d}`, len(s.Catalog.Tools))
@@ -176,8 +206,7 @@ func (s *Service) Call(ctx context.Context, name string, args any) (*mcp.CallToo
 
 // CallAs is Call with an explicit agent hint for the side-effect ledger.
 func (s *Service) CallAs(ctx context.Context, name, agentHint string, args any) (*mcp.CallToolResult, error) {
-	impl, ok := s.impls[name]
-	if !ok {
+	if _, ok := s.impls[name]; !ok {
 		return nil, fmt.Errorf("server: unknown tool %q", name)
 	}
 	raw, err := json.Marshal(args)
@@ -186,7 +215,7 @@ func (s *Service) CallAs(ctx context.Context, name, agentHint string, args any) 
 	}
 	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: name, Arguments: raw}}
 	info := callInfo{agentHint: agentHint, rawArgs: raw}
-	return impl.handler(ctx, s, req, info)
+	return s.executeTool(ctx, name, req, info)
 }
 
 func (s *Service) toolHandler(name string) mcp.ToolHandler {
@@ -196,8 +225,82 @@ func (s *Service) toolHandler(name string) mcp.ToolHandler {
 			raw = json.RawMessage("{}")
 		}
 		info := callInfo{agentHint: agentHint(req), rawArgs: raw}
+		return s.executeTool(ctx, name, req, info)
+	}
+}
+
+func (s *Service) isMutating(name string) bool {
+	if s.Catalog == nil {
+		return false
+	}
+	meta, ok := s.Catalog.Tools[name]
+	return ok && !strings.EqualFold(meta.Effect, "read")
+}
+
+func (s *Service) executeTool(ctx context.Context, name string, req *mcp.CallToolRequest, info callInfo) (*mcp.CallToolResult, error) {
+	opID := operationID(ctx, req)
+	if opID == "" || !s.isMutating(name) {
 		return s.impls[name].handler(ctx, s, req, info)
 	}
+	key := idempotencyKey{tool: name, opID: opID}
+	s.idemMu.Lock()
+	if existing, ok := s.idempotencyCache[key]; ok {
+		s.idemMu.Unlock()
+		<-existing.done
+		return cloneToolResult(existing.res), existing.err
+	}
+	entry := &idempotencyEntry{done: make(chan struct{})}
+	s.idempotencyCache[key] = entry
+	s.idemMu.Unlock()
+
+	completed := false
+	defer func() {
+		if !completed {
+			s.idemMu.Lock()
+			delete(s.idempotencyCache, key)
+			s.idemMu.Unlock()
+			close(entry.done)
+		}
+	}()
+
+	res, err := s.impls[name].handler(ctx, s, req, info)
+	entry.res, entry.err = res, err
+	if err != nil {
+		s.idemMu.Lock()
+		delete(s.idempotencyCache, key)
+		s.idemMu.Unlock()
+	}
+	completed = true
+	close(entry.done)
+	return cloneToolResult(res), err
+}
+
+func cloneToolResult(r *mcp.CallToolResult) *mcp.CallToolResult {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	if len(r.Content) > 0 {
+		cp.Content = append([]mcp.Content(nil), r.Content...)
+	}
+	return &cp
+}
+
+func operationID(ctx context.Context, req *mcp.CallToolRequest) string {
+	if v, ok := ctx.Value(idempotencyKeyCtxKey{}).(string); ok && v != "" {
+		return v
+	}
+	if req != nil && req.Extra != nil && req.Extra.Header != nil {
+		if v := strings.TrimSpace(req.Extra.Header.Get("X-Idempotency-Key")); v != "" {
+			return v
+		}
+	}
+	if req != nil && req.Params != nil {
+		if v, ok := req.Params.GetMeta()["io.zerotrust/operation_id"].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 // nextID returns deterministic per-prefix identifiers (ID-0001, ID-0002, ...).

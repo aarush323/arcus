@@ -1,12 +1,17 @@
 package soc
 
 import (
+	"context"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"golang.org/x/mod/sumdb/note"
+
 	"github.com/aarush323/zscalerthon/internal/audit"
+	"github.com/aarush323/zscalerthon/internal/core"
 )
 
 func verifyReport(t *testing.T, logPath, pubPath, ckptDir string) *audit.VerifyReport {
@@ -57,7 +62,7 @@ func TestIntegrityStatusMatchesVerify(t *testing.T) {
 				}
 			}
 			report := verifyReport(t, logPath, pubPath, ckptDir)
-			checker := newIntegrityChecker(logPath, pubPath, ckptDir)
+			checker := newIntegrityChecker(logPath, pubPath, ckptDir, "", "")
 			checker.refresh()
 			status := checker.snapshot()
 			if status.Status != report.Status {
@@ -88,26 +93,125 @@ func TestIntegrityStatusMatchesVerify(t *testing.T) {
 	}
 }
 
-func TestWitnessCosignatureDetection(t *testing.T) {
-	dir := t.TempDir()
-	note := "zerotrust-ai/audit/broker-test\n5\nabc\nhead:def\n\n— zerotrust-broker-k1 sig1\n— zerotrust-witness-w1 sig2\n"
-	if err := os.WriteFile(filepath.Join(dir, "latest.ckpt"), []byte(note), 0o644); err != nil {
+func rewriteCheckpoints(t *testing.T, dir string, transform func([]byte) []byte) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !hasWitnessCosignature(dir) {
-		t.Fatal("witness cosignature not detected")
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".ckpt") {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, transform(raw), 0o640); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "latest.ckpt"), []byte(strings.Replace(note, "— zerotrust-witness-w1 sig2\n", "", 1)), 0o644); err != nil {
+}
+
+func TestWitnessCosignatureRequiresRealSignature(t *testing.T) {
+	w, logPath, pubPath, ckptDir := fixtureLog(t, 4)
+	if err := w.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if hasWitnessCosignature(dir) {
-		t.Fatal("false witness cosignature detected")
+	brokerVerifiers, err := audit.LoadVerifiers(pubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(ckptDir, "latest.ckpt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	witnessSkey, witnessVkey, err := audit.GenerateKeypair("zerotrust-witness-w1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	witnessPubPath := filepath.Join(t.TempDir(), "witness.pub")
+	if err := os.WriteFile(witnessPubPath, []byte(witnessVkey+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// A fake witness text line with a well-formed but bogus signature must not count.
+	fakeSig := base64.StdEncoding.EncodeToString(make([]byte, 68))
+	fakeRaw := audit.AppendCosignature(raw, "— zerotrust-witness-w1 "+fakeSig)
+	rewriteCheckpoints(t, ckptDir, func([]byte) []byte { return fakeRaw })
+	checker := newIntegrityChecker(logPath, pubPath, ckptDir, witnessPubPath, "")
+	checker.refresh()
+	fakeStatus := checker.snapshot()
+	if fakeStatus.WitnessCosigned || fakeStatus.LatestWitness != "" {
+		t.Fatalf("fake witness cosignature accepted: %+v", fakeStatus)
+	}
+	if fakeStatus.Status != "TAMPER_DETECTED" {
+		t.Fatalf("fake witness signature should fail crypto verification: %+v", fakeStatus)
+	}
+
+	// A real Ed25519 witness cosignature over the checkpoint body must verify.
+	cp, err := audit.VerifyCheckpoint(raw, brokerVerifiers, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := note.NewSigner(witnessSkey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := audit.FormatCheckpointBody(cp.Origin, cp.Size, cp.Root, cp.Head)
+	witnessSigned, err := note.Sign(&note.Note{Text: body}, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigLines := strings.Split(strings.TrimSpace(string(witnessSigned)), "\n")
+	realRaw := audit.AppendCosignature(raw, sigLines[len(sigLines)-1])
+	rewriteCheckpoints(t, ckptDir, func([]byte) []byte { return realRaw })
+
+	realChecker := newIntegrityChecker(logPath, pubPath, ckptDir, witnessPubPath, "")
+	realChecker.refresh()
+	realStatus := realChecker.snapshot()
+	if realStatus.Status != "OK" || !realStatus.WitnessCosigned || realStatus.LatestWitness != "zerotrust-witness-w1" {
+		t.Fatalf("real witness cosignature not verified: %+v", realStatus)
+	}
+
+	// Without a witness public key there is no cryptographic verification, so it must not claim cosigning.
+	noKeyChecker := newIntegrityChecker(logPath, pubPath, ckptDir, "", "")
+	noKeyChecker.refresh()
+	if noKeyStatus := noKeyChecker.snapshot(); noKeyStatus.WitnessCosigned || noKeyStatus.LatestWitness != "" {
+		t.Fatalf("witness cosigned claimed without witness pubkey: %+v", noKeyStatus)
+	}
+}
+
+func TestIntegritySurfacesUnmatchedDispatches(t *testing.T) {
+	w, logPath, pubPath, ckptDir := fixtureLog(t, 4)
+	if _, err := w.Append(context.Background(), core.AuditInput{
+		Kind:       core.KindCallDispatched,
+		DecisionID: "dec_unmatched",
+		MCPMethod:  "tools/call",
+		Verdict:    &core.Verdict{Outcome: core.Allow},
+		Outcome:    core.OutcomeExecuted,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	checker := newIntegrityChecker(logPath, pubPath, ckptDir, "", "")
+	checker.refresh()
+	status := checker.snapshot()
+	if status.Status == "OK" || status.UnmatchedDispatches != 1 {
+		t.Fatalf("unmatched dispatch not surfaced: %+v", status)
+	}
+	if !containsString(status.Classes, string(audit.FindingUnmatchedDispatch)) {
+		t.Fatalf("missing unmatched_dispatch class: %+v", status.Classes)
 	}
 }
 
 func TestMissingPubkeyIsUnverifiedNotTampered(t *testing.T) {
 	_, logPath, _, ckptDir := fixtureLog(t, 4)
-	checker := newIntegrityChecker(logPath, filepath.Join(filepath.Dir(logPath), "missing.pub"), ckptDir)
+	checker := newIntegrityChecker(logPath, filepath.Join(filepath.Dir(logPath), "missing.pub"), ckptDir, "", "")
 	checker.refresh()
 	status := checker.snapshot()
 	if status.Status != "UNVERIFIED" || status.Detail == "" {

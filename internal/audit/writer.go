@@ -56,6 +56,8 @@ type WriterConfig struct {
 	RotateBytes         int64
 	AnchorDir           string
 	WitnessSock         string
+	WitnessPubkeyPath   string
+	WitnessFailOpen     bool
 	Format              string // "native" | "sandbox"
 	SandboxAuditPath    string
 	IncludeRedactedArgs bool
@@ -150,9 +152,12 @@ type Writer struct {
 	stopCh    chan struct{}
 	stoppedCh chan struct{}
 
-	healthy atomic.Bool
-	closed  atomic.Bool
-	closeMu sync.Mutex
+	maxPolicyVersion atomic.Int64
+
+	healthy        atomic.Bool
+	witnessHealthy atomic.Bool
+	closed         atomic.Bool
+	closeMu        sync.Mutex
 }
 
 // Open opens or creates the audit log, verifies existing segments, recovers a partial
@@ -192,6 +197,9 @@ func Open(cfg WriterConfig) (*Writer, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := w.restoreLastWitnessedSize(); err != nil {
+		return nil, err
+	}
 
 	sidecarPath := filepath.Join(cfg.CheckpointDir, "tree.hashes")
 	if err := w.merkle.OpenMerkleSidecar(sidecarPath); err != nil {
@@ -223,6 +231,7 @@ func Open(cfg WriterConfig) (*Writer, error) {
 	}
 
 	w.healthy.Store(true)
+	w.witnessHealthy.Store(true)
 	go w.run()
 
 	if truncatedBytes > 0 {
@@ -253,8 +262,28 @@ func Open(cfg WriterConfig) (*Writer, error) {
 }
 
 // Healthy reports whether the audit writer is healthy (PROXY D13 /readyz).
+// When a witness is configured, a witness failure flips this false until a checkpoint is cosigned again.
 func (w *Writer) Healthy() bool {
-	return w.healthy.Load() && !w.closed.Load()
+	return w.healthy.Load() && w.witnessHealthy.Load() && !w.closed.Load()
+}
+
+// MaxPolicyVersion returns the highest bundle version from a successful policy_reload
+// record observed at runtime or recovered from the existing audit log.
+func (w *Writer) MaxPolicyVersion() int64 {
+	return w.maxPolicyVersion.Load()
+}
+
+func (w *Writer) observePolicyVersion(rec Record) {
+	if rec.Kind != string(core.KindPolicyReload) || rec.PolicyReload == nil || rec.PolicyReload.Error != "" || rec.Policy.BundleVersion <= 0 {
+		return
+	}
+	v := rec.Policy.BundleVersion
+	for {
+		cur := w.maxPolicyVersion.Load()
+		if v <= cur || w.maxPolicyVersion.CompareAndSwap(cur, v) {
+			return
+		}
+	}
 }
 
 // Append enqueues an audit record and blocks until it is durable (fdatasync'd)
@@ -513,6 +542,7 @@ func (w *Writer) processBatch(batch []*appendReq) {
 			continue
 		}
 		w.recordsSinceCheckpoint++
+		w.observePolicyVersion(p.rec)
 		p.req.done <- appendResp{
 			receipt: core.AuditReceipt{
 				Seq:        p.rec.Seq,
@@ -647,8 +677,12 @@ func (w *Writer) emitCheckpoint(ctx context.Context) {
 			} else {
 				signed = AppendCosignature(signed, cosig)
 				w.lastWitnessedSize = w.seq
+				w.witnessHealthy.Store(true)
 			}
 		}
+	}
+	if witnessFailed && !w.cfg.WitnessFailOpen {
+		w.witnessHealthy.Store(false)
 	}
 
 	if _, err := WriteCheckpointAtomic(w.cfg.CheckpointDir, w.seq, signed); err != nil {
@@ -667,7 +701,7 @@ func (w *Writer) emitCheckpoint(ctx context.Context) {
 	w.recordsSinceCheckpoint = 0
 
 	if witnessFailed {
-		w.cfg.Logger.Warn("witness unavailable; checkpoint persisted without cosignature", "error", witnessErr)
+		w.cfg.Logger.Error("witness unavailable; checkpoint persisted without cosignature", "error", witnessErr)
 		w.appendInternalEvent("witness_unavailable", fmt.Sprintf("witness unavailable: %v", witnessErr))
 	}
 }
@@ -848,6 +882,7 @@ func (w *Writer) replaySegmentStrict(path string, data []byte) error {
 		}
 		w.seq = rec.Seq
 		w.lastHash = rec.Hash
+		w.observePolicyVersion(rec)
 		_, _, err = w.merkle.Append(rec.Hash)
 		return err
 	})
@@ -903,6 +938,7 @@ func (w *Writer) replayActiveWithRecovery(data []byte) (int64, error) {
 		}
 		w.seq = rec.Seq
 		w.lastHash = rec.Hash
+		w.observePolicyVersion(rec)
 		if _, _, err := w.merkle.Append(rec.Hash); err != nil {
 			return 0, err
 		}
@@ -1036,6 +1072,77 @@ func findLatestCheckpointSize(dir string) int64 {
 		}
 	}
 	return maxSeq
+}
+
+// restoreLastWitnessedSize finds the newest cosigned checkpoint on disk so a restarted
+// broker resumes consistency proofs from the witness's last witnessed tree size.
+func (w *Writer) restoreLastWitnessedSize() error {
+	var witnessVerifiers note.Verifiers
+	if w.cfg.WitnessPubkeyPath != "" {
+		v, err := LoadVerifiers(w.cfg.WitnessPubkeyPath)
+		if err != nil {
+			return fmt.Errorf("load witness verifier keyring: %w", err)
+		}
+		witnessVerifiers = v
+	}
+	dirs := []string{w.cfg.CheckpointDir}
+	if w.cfg.AnchorDir != "" && w.cfg.AnchorDir != w.cfg.CheckpointDir {
+		dirs = append(dirs, w.cfg.AnchorDir)
+	}
+	w.lastWitnessedSize = findLatestWitnessedCheckpointSize(dirs, witnessVerifiers)
+	return nil
+}
+
+func findLatestWitnessedCheckpointSize(dirs []string, witnessVerifiers note.Verifiers) int64 {
+	var maxSize int64
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".ckpt") {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
+			if err != nil {
+				continue
+			}
+			cp, ok := parseCosignedCheckpoint(raw, witnessVerifiers)
+			if ok && cp.Size > maxSize {
+				maxSize = cp.Size
+			}
+		}
+	}
+	return maxSize
+}
+
+// parseCosignedCheckpoint parses a checkpoint only when its C2SP note carries a broker
+// signature plus a witness cosignature (cryptographically verified when a witness keyring is set).
+func parseCosignedCheckpoint(raw []byte, witnessVerifiers note.Verifiers) (Checkpoint, bool) {
+	verifiers := witnessVerifiers
+	if verifiers == nil {
+		verifiers = note.VerifierList()
+	}
+	n, err := note.Open(raw, verifiers)
+	if err != nil {
+		var unv *note.UnverifiedNoteError
+		if !errors.As(err, &unv) || unv.Note == nil {
+			return Checkpoint{}, false
+		}
+		n = unv.Note
+	}
+	if len(n.Sigs)+len(n.UnverifiedSigs) < 2 {
+		return Checkpoint{}, false
+	}
+	if witnessVerifiers != nil && len(n.Sigs) == 0 {
+		return Checkpoint{}, false
+	}
+	cp, err := ParseCheckpointBody(n.Text)
+	if err != nil {
+		return Checkpoint{}, false
+	}
+	return cp, true
 }
 
 // forEachLine iterates every newline-terminated line of data (adapted from Heimdall logfile.go).

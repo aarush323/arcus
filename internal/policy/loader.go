@@ -38,6 +38,7 @@ type StoreConfig struct {
 	PubkeyPath    string
 	PollInterval  time.Duration
 	AllowUnsigned bool
+	MinVersion    int64 // persisted minimum bundle version recovered from the audit log
 	OnReload      func(core.PolicyReloadRecord)
 	Now           func() time.Time // optional clock injection for tests
 }
@@ -178,6 +179,14 @@ func (s *Store) applyBytesLocked(raw []byte, keyring map[string]ed25519.PublicKe
 	if old != nil && bundle.BundleVersion <= old.BundleVersion {
 		err := errors.Join(ErrStalePolicyVersion,
 			fmt.Errorf("bundle_version %d must be strictly greater than active version %d", bundle.BundleVersion, old.BundleVersion))
+		rec := s.failRecord(trigger, start, newDigest, bundle.BundleVersion, signerKeyID, err)
+		s.notify(rec)
+		return rec, err
+	}
+	// Anti-rollback across restarts: the audit log is the durable version floor.
+	if old == nil && s.cfg.MinVersion > 0 && bundle.BundleVersion < s.cfg.MinVersion {
+		err := errors.Join(ErrStalePolicyVersion,
+			fmt.Errorf("bundle_version %d is below persisted minimum version %d", bundle.BundleVersion, s.cfg.MinVersion))
 		rec := s.failRecord(trigger, start, newDigest, bundle.BundleVersion, signerKeyID, err)
 		s.notify(rec)
 		return rec, err

@@ -118,11 +118,14 @@ func (c *HTTPClient) sendOnce(ctx context.Context, req gateway.UpstreamRequest, 
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(req.Msg.Encode()))
 	if err != nil {
-		return gateway.UpstreamResponse{}, fmt.Errorf("%w: build request: %v", gateway.ErrUpstreamUnavailable, err)
+		return gateway.UpstreamResponse{}, fmt.Errorf("%w: build request: %w", gateway.ErrUpstreamUnavailable, err)
 	}
 	c.applyHeaders(httpReq, req.Header, req.Session)
 	if req.TraceParent != "" { // W3C trace context for the upstream hop; tracestate is never forwarded (PROXY D17)
 		httpReq.Header.Set("traceparent", req.TraceParent)
+	}
+	if req.OperationID != "" {
+		httpReq.Header.Set("X-Idempotency-Key", req.OperationID)
 	}
 
 	resp, err := c.client.Do(httpReq)
@@ -131,7 +134,7 @@ func (c *HTTPClient) sendOnce(ctx context.Context, req gateway.UpstreamRequest, 
 			return gateway.UpstreamResponse{}, err
 		}
 		return gateway.UpstreamResponse{}, &breakerFailure{
-			err: fmt.Errorf("%w: %v", gateway.ErrUpstreamUnavailable, err),
+			err: fmt.Errorf("%w: %w", gateway.ErrUpstreamUnavailable, err),
 		}
 	}
 	defer func() {
@@ -181,7 +184,7 @@ func (c *HTTPClient) readJSONResponse(body io.Reader, sessionID string, status i
 			return gateway.UpstreamResponse{HTTPStatus: status}, err
 		}
 		return gateway.UpstreamResponse{HTTPStatus: status}, &breakerFailure{
-			err: fmt.Errorf("%w: read upstream body: %v", gateway.ErrUpstreamUnavailable, err),
+			err: fmt.Errorf("%w: read upstream body: %w", gateway.ErrUpstreamUnavailable, err),
 		}
 	}
 	if len(raw) > c.maxBytes {
@@ -226,7 +229,7 @@ func (c *HTTPClient) readSSEResponse(body io.Reader, reqID jsonrpc.ID, sessionID
 			return gateway.UpstreamResponse{HTTPStatus: status, Bytes: totalBytes}, err
 		}
 		return gateway.UpstreamResponse{HTTPStatus: status, Bytes: totalBytes}, &breakerFailure{
-			err: fmt.Errorf("%w: read upstream SSE: %v", gateway.ErrUpstreamUnavailable, err),
+			err: fmt.Errorf("%w: read upstream SSE: %w", gateway.ErrUpstreamUnavailable, err),
 		}
 	}
 	if finalMsg == nil {
@@ -247,7 +250,7 @@ func (c *HTTPClient) Notify(ctx context.Context, _ core.Principal, era core.Era,
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(n.Encode()))
 	if err != nil {
-		return fmt.Errorf("%w: build notify: %v", gateway.ErrUpstreamUnavailable, err)
+		return fmt.Errorf("%w: build notify: %w", gateway.ErrUpstreamUnavailable, err)
 	}
 	hdr := mcp.Header{}
 	if mcp.HasVersionHeader(era) && era.Version != "" {
@@ -260,7 +263,7 @@ func (c *HTTPClient) Notify(ctx context.Context, _ core.Principal, era core.Era,
 		if errors.Is(err, context.Canceled) {
 			return err
 		}
-		return fmt.Errorf("%w: %v", gateway.ErrUpstreamUnavailable, err)
+		return fmt.Errorf("%w: %w", gateway.ErrUpstreamUnavailable, err)
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -279,7 +282,7 @@ func (c *HTTPClient) Notify(ctx context.Context, _ core.Principal, era core.Era,
 func (c *HTTPClient) CloseSession(ctx context.Context, _ core.Principal, session string) error {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.url, nil)
 	if err != nil {
-		return fmt.Errorf("%w: build delete: %v", gateway.ErrUpstreamUnavailable, err)
+		return fmt.Errorf("%w: build delete: %w", gateway.ErrUpstreamUnavailable, err)
 	}
 	if session != "" {
 		httpReq.Header.Set(mcp.HeaderSession, session)
@@ -292,7 +295,7 @@ func (c *HTTPClient) CloseSession(ctx context.Context, _ core.Principal, session
 		if errors.Is(err, context.Canceled) {
 			return err
 		}
-		return fmt.Errorf("%w: %v", gateway.ErrUpstreamUnavailable, err)
+		return fmt.Errorf("%w: %w", gateway.ErrUpstreamUnavailable, err)
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))

@@ -15,6 +15,8 @@ import (
 
 	"golang.org/x/mod/sumdb/note"
 	"golang.org/x/mod/sumdb/tlog"
+
+	"github.com/aarush323/zscalerthon/internal/core"
 )
 
 // TamperClass classifies an integrity violation found by Verify (AUDIT D8).
@@ -31,6 +33,7 @@ const (
 	ClassBadCheckpoint        TamperClass = "BAD_CHECKPOINT"
 	ClassRotationBroken       TamperClass = "ROTATION_BROKEN"
 	ClassPartialTail          TamperClass = "PARTIAL_TAIL"
+	FindingUnmatchedDispatch  TamperClass = "unmatched_dispatch"
 )
 
 // Finding is one detected tamper or integrity violation (AUDIT D8).
@@ -61,7 +64,15 @@ type VerifyReport struct {
 	LatestWitness       string    `json:"latest_witness,omitempty"`
 	AnchorSeq           int64     `json:"anchor_seq,omitempty"`
 	AnchorRoot          string    `json:"anchor_root,omitempty"`
+	UnmatchedDispatches []string  `json:"unmatched_dispatches,omitempty"`
 	Findings            []Finding `json:"findings"`
+}
+
+type pendingDispatch struct {
+	decisionID string
+	seq        int64
+	file       string
+	line       int
 }
 
 // VerifyOptions configures Verify (AUDIT D8).
@@ -222,6 +233,8 @@ func Verify(opts VerifyOptions) (*VerifyReport, error) {
 	// Pass 3: Classify chain breaks with 2-record lookahead and verify rotation links.
 	merkle := NewMerkleTree()
 	hashesBySeq := make(map[int64]Hash, len(items))
+	var pendingDispatches []pendingDispatch
+	resolvedDispatches := make(map[string]bool)
 	chainBroken := false
 	expectedSeq := int64(1)
 	var prevHash Hash
@@ -403,6 +416,19 @@ func Verify(opts VerifyOptions) (*VerifyReport, error) {
 		lastHash = rec.Hash
 		prevHash = rec.Hash
 		expectedSeq++
+		switch rec.Kind {
+		case string(core.KindCallDispatched):
+			pendingDispatches = append(pendingDispatches, pendingDispatch{
+				decisionID: rec.DecisionID,
+				seq:        rec.Seq,
+				file:       fileName,
+				line:       item.lineNum,
+			})
+		case string(core.KindCallCompleted), string(core.KindCallRefused):
+			if rec.DecisionID != "" {
+				resolvedDispatches[rec.DecisionID] = true
+			}
+		}
 		if !chainBroken {
 			hashesBySeq[rec.Seq] = rec.Hash
 			_, _, _ = merkle.Append(rec.Hash)
@@ -530,6 +556,26 @@ func Verify(opts VerifyOptions) (*VerifyReport, error) {
 			}
 		}
 		report.AnchorVerified = anchorOK
+	}
+
+	// Reconcile every call_dispatched record with its call_completed or call_refused outcome.
+	for _, pd := range pendingDispatches {
+		if pd.decisionID != "" && resolvedDispatches[pd.decisionID] {
+			continue
+		}
+		if !slices.Contains(report.UnmatchedDispatches, pd.decisionID) {
+			report.UnmatchedDispatches = append(report.UnmatchedDispatches, pd.decisionID)
+		}
+		f := Finding{
+			Class:  FindingUnmatchedDispatch,
+			File:   pd.file,
+			Line:   pd.line,
+			Seq:    pd.seq,
+			Detail: fmt.Sprintf("call_dispatched decision_id=%q has no matching call_completed or call_refused record", pd.decisionID),
+		}
+		if addFinding(f) {
+			return report, nil
+		}
 	}
 
 	return report, nil

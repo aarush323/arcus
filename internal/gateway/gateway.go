@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -166,8 +168,20 @@ func (g *Gateway) nextID() jsonrpc.ID {
 	return jsonrpc.StringID(g.d.BrokerID + "-" + strconv.FormatUint(g.counter.Add(1), 10))
 }
 
+func (g *Gateway) newUniqueID(prefix string) string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%s_%s_%x_%d", prefix, g.d.BrokerID, time.Now().UnixNano(), g.counter.Add(1))
+	}
+	return fmt.Sprintf("%s_%s_%s", prefix, g.d.BrokerID, hex.EncodeToString(b[:]))
+}
+
 func (g *Gateway) newDecisionID() string {
-	return fmt.Sprintf("dec_%s_%d", g.d.BrokerID, g.counter.Add(1))
+	return g.newUniqueID("dec")
+}
+
+func (g *Gateway) newOperationID() string {
+	return g.newUniqueID("op")
 }
 
 // reqCtx carries everything known about one inbound request as it moves through the stages.
@@ -180,6 +194,7 @@ type reqCtx struct {
 	snap      *policy.Snapshot
 	agent     *policy.AgentSpec
 	decision  string
+	opID      string           // broker-generated idempotency key for non-read tool calls
 	start     time.Time
 	stages    core.StageTimings
 	progress  *progressRewrite // progress-token mapping of this call (TM-10 S1, TM-24 P1)

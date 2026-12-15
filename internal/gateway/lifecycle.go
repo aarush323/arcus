@@ -183,11 +183,15 @@ func (g *Gateway) nonToolRead(ctx context.Context, rc *reqCtx, out Responder) {
 		return
 	}
 	if resp.Msg.Kind != jsonrpc.KindResult {
+		_ = g.completeCall(ctx, c, core.Verdict{}, nil, core.OutcomeUpstreamError, true)
 		_ = out.Reply(resp.Msg, 200, nil)
 		return
 	}
 	result, rv, ok := g.scanResult(ctx, c, resp.Msg.Result)
-	g.completeCall(ctx, c, rv, result, core.OutcomeExecuted, false)
+	if err := g.completeCall(ctx, c, rv, result, core.OutcomeExecuted, false); err != nil {
+		g.refuseVerdict(ctx, rc, out, auditUnavailableVerdict)
+		return
+	}
 	if !ok {
 		g.refuseVerdict(ctx, rc, out, rv)
 		return
@@ -260,7 +264,10 @@ func (g *Gateway) passthrough(ctx context.Context, rc *reqCtx, out Responder, pt
 			Session: g.sessionView(rc.principal.Scope), Now: g.d.Now(), AgentID: rc.principal.AgentID}
 		c.verdict = core.Verdict{Outcome: core.Allow}
 		result, rv, ok := g.scanResult(ctx, c, resp.Msg.Result)
-		g.completeCall(ctx, c, rv, result, core.OutcomeExecuted, upstreamIsError(resp.Msg.Result))
+		if err := g.completeCall(ctx, c, rv, result, core.OutcomeExecuted, upstreamIsError(resp.Msg.Result)); err != nil {
+			g.refuseVerdict(ctx, rc, out, auditUnavailableVerdict)
+			return
+		}
 		if !ok {
 			g.refuseVerdict(ctx, rc, out, rv)
 			return

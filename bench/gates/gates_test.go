@@ -120,10 +120,10 @@ func TestGateDeterminism(t *testing.T) {
 		out := make([]runner.CaseResult, len(cases))
 		for i, c := range cases {
 			r := h.RunCase(c)
-			// Zero timing fields before equality check.
+			// Zero timing and raw-body fields (which contain random decision IDs) before equality check.
 			for j := range r.Steps {
 				r.Steps[j].LatencyUS = 0
-				r.Steps[j].RawSnippet = ""
+				r.Steps[j].ClearRaw()
 			}
 			for j := range r.Effects {
 				r.Effects[j].Time = ""
