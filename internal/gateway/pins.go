@@ -348,6 +348,10 @@ func (p *PinSet) PinInstructions(text string, snap *policy.Snapshot) instruction
 		p.instrDrift = false
 		return instrPinned
 	case p.instrHash == h:
+		if requireSigned && !approved {
+			p.instrDrift = true
+			return instrDrifted
+		}
 		p.instrDrift = false
 		return instrUnchanged
 	case approved:

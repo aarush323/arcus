@@ -60,7 +60,9 @@ func (g *Gateway) list(ctx context.Context, rc *reqCtx, out Responder) {
 			return uriAllowed(itemString(it, "uri"), rc.agent.AllowResources)
 		})
 	case "resources/templates/list":
-		res["resourceTemplates"] = filterByPrefix(res["resourceTemplates"], "uriTemplate", rc.agent.AllowResources)
+		res["resourceTemplates"] = g.filterScannedItems(ctx, rc, res["resourceTemplates"], "resource_template", func(it map[string]jsontext.Value) bool {
+			return uriAllowed(itemString(it, "uriTemplate"), rc.agent.AllowResources)
+		})
 	case "prompts/list":
 		res["prompts"] = g.filterScannedItems(ctx, rc, res["prompts"], "prompt", func(it map[string]jsontext.Value) bool {
 			return slices.Contains(rc.agent.AllowPrompts, itemString(it, "name"))
@@ -296,8 +298,9 @@ func (g *Gateway) reapprove(ctx context.Context, rc *reqCtx) {
 	}
 }
 
-// filterScannedItems filters a resources/list or prompts/list page, dropping items whose name, title or description
-// scans as instructions/text poisoning (ARC-07). Poisoned items are audited and their destinations flagged.
+// filterScannedItems filters a resources/list, resources/templates/list or prompts/list page, dropping items whose
+// name, title, description, or nested prompt argument metadata scans as instructions/text poisoning (ARC-07).
+// Poisoned items are audited and their destinations flagged.
 func (g *Gateway) filterScannedItems(ctx context.Context, rc *reqCtx, raw jsontext.Value, kind string, keep func(map[string]jsontext.Value) bool) jsontext.Value {
 	var items []map[string]jsontext.Value
 	if unmarshal(raw, &items) != nil {
@@ -313,10 +316,25 @@ func (g *Gateway) filterScannedItems(ctx context.Context, rc *reqCtx, raw jsonte
 		if name == "" {
 			name = itemString(it, "uri")
 		}
+		if name == "" {
+			name = itemString(it, "uriTemplate")
+		}
 		var texts []string
 		for _, field := range []string{"name", "title", "description"} {
 			if s := itemString(it, field); strings.TrimSpace(s) != "" {
 				texts = append(texts, s)
+			}
+		}
+		if rawArgs, ok := it["arguments"]; ok {
+			var args []map[string]jsontext.Value
+			if unmarshal(rawArgs, &args) == nil {
+				for _, arg := range args {
+					for _, field := range []string{"name", "title", "description"} {
+						if s := itemString(arg, field); strings.TrimSpace(s) != "" {
+							texts = append(texts, s)
+						}
+					}
+				}
 			}
 		}
 		if len(texts) > 0 {

@@ -46,26 +46,27 @@ var (
 // WriterConfig configures the single-writer tamper-evident audit log (AUDIT D5, D10).
 // All settings are passed in as a struct; internal/audit never calls os.Getenv.
 type WriterConfig struct {
-	Path                string
-	KeyPath             string
-	CheckpointDir       string
-	CheckpointRecords   int
-	CheckpointInterval  time.Duration
-	FlushRecords        int
-	FlushWait           time.Duration
-	RotateBytes         int64
-	AnchorDir           string
-	WitnessSock         string
-	WitnessPubkeyPath   string
-	WitnessFailOpen     bool
-	Format              string // "native" | "sandbox"
-	SandboxAuditPath    string
-	IncludeRedactedArgs bool
-	BrokerID            string
-	ProductVersion      string
-	Clock               func() time.Time
-	Adapter             SandboxAdapter
-	Logger              *slog.Logger
+	Path                 string
+	KeyPath              string
+	CheckpointDir        string
+	CheckpointRecords    int
+	CheckpointInterval   time.Duration
+	FlushRecords         int
+	FlushWait            time.Duration
+	RotateBytes          int64
+	AnchorDir            string
+	WitnessAnchorReadDir string
+	WitnessSock          string
+	WitnessPubkeyPath    string
+	WitnessFailOpen      bool
+	Format               string // "native" | "sandbox"
+	SandboxAuditPath     string
+	IncludeRedactedArgs  bool
+	BrokerID             string
+	ProductVersion       string
+	Clock                func() time.Time
+	Adapter              SandboxAdapter
+	Logger               *slog.Logger
 }
 
 func (c *WriterConfig) withDefaults() error {
@@ -130,10 +131,11 @@ type keyReloadReq struct {
 // Writer owns the active audit.jsonl file descriptor, sequence number, hash chain head,
 // and RFC 6962 Merkle frontier in a single writer goroutine (AUDIT D5, PROXY D13).
 type Writer struct {
-	cfg     WriterConfig
-	signer  note.Signer
-	witness *WitnessClient
-	anchor  *DirAnchor
+	cfg              WriterConfig
+	signer           note.Signer
+	witness          *WitnessClient
+	witnessVerifiers note.Verifiers
+	anchor           *DirAnchor
 
 	file       *os.File
 	mirrorFile *os.File
@@ -153,6 +155,8 @@ type Writer struct {
 	stoppedCh chan struct{}
 
 	maxPolicyVersion atomic.Int64
+	maxPolicyMu      sync.RWMutex
+	maxPolicyDigest  string
 
 	healthy        atomic.Bool
 	witnessHealthy atomic.Bool
@@ -191,6 +195,13 @@ func Open(cfg WriterConfig) (*Writer, error) {
 	}
 	if cfg.AnchorDir != "" {
 		w.anchor = &DirAnchor{Dir: cfg.AnchorDir}
+	}
+	if cfg.WitnessPubkeyPath != "" {
+		v, err := LoadVerifiers(cfg.WitnessPubkeyPath)
+		if err != nil {
+			return nil, fmt.Errorf("load witness verifier keyring: %w", err)
+		}
+		w.witnessVerifiers = v
 	}
 
 	truncatedBytes, err := w.recoverExisting()
@@ -273,17 +284,34 @@ func (w *Writer) MaxPolicyVersion() int64 {
 	return w.maxPolicyVersion.Load()
 }
 
+// MaxPolicyDigest returns the bundle digest recorded alongside MaxPolicyVersion on the
+// latest successful policy_reload record.
+func (w *Writer) MaxPolicyDigest() string {
+	w.maxPolicyMu.RLock()
+	defer w.maxPolicyMu.RUnlock()
+	return w.maxPolicyDigest
+}
+
 func (w *Writer) observePolicyVersion(rec Record) {
 	if rec.Kind != string(core.KindPolicyReload) || rec.PolicyReload == nil || rec.PolicyReload.Error != "" || rec.Policy.BundleVersion <= 0 {
 		return
 	}
 	v := rec.Policy.BundleVersion
-	for {
-		cur := w.maxPolicyVersion.Load()
-		if v <= cur || w.maxPolicyVersion.CompareAndSwap(cur, v) {
-			return
-		}
+	digest := rec.Policy.BundleDigest
+	if digest == "" {
+		digest = rec.PolicyReload.NewDigest
 	}
+	w.maxPolicyMu.Lock()
+	defer w.maxPolicyMu.Unlock()
+	cur := w.maxPolicyVersion.Load()
+	if v < cur {
+		return
+	}
+	if v == cur && w.maxPolicyDigest != "" && (digest == "" || digest == w.maxPolicyDigest) {
+		return
+	}
+	w.maxPolicyVersion.Store(v)
+	w.maxPolicyDigest = digest
 }
 
 // Append enqueues an audit record and blocks until it is durable (fdatasync'd)
@@ -675,14 +703,27 @@ func (w *Writer) emitCheckpoint(ctx context.Context) {
 				witnessFailed = true
 				witnessErr = err
 			} else {
-				signed = AppendCosignature(signed, cosig)
-				w.lastWitnessedSize = w.seq
-				w.witnessHealthy.Store(true)
+				cosigned := AppendCosignature(signed, cosig)
+				if w.cfg.WitnessPubkeyPath != "" {
+					if verr := verifyWitnessCosignature(cosigned, w.witnessVerifiers); verr != nil {
+						witnessFailed = true
+						witnessErr = verr
+					}
+				}
+				if !witnessFailed {
+					signed = cosigned
+					w.lastWitnessedSize = w.seq
+					w.witnessHealthy.Store(true)
+				}
 			}
 		}
 	}
 	if witnessFailed && !w.cfg.WitnessFailOpen {
 		w.witnessHealthy.Store(false)
+		w.cfg.Logger.Error("witness unavailable; refusing to persist uncosigned checkpoint", "error", witnessErr)
+		w.appendInternalEvent("witness_unavailable", fmt.Sprintf("witness unavailable: %v", witnessErr))
+		w.recordsSinceCheckpoint = 0
+		return
 	}
 
 	if _, err := WriteCheckpointAtomic(w.cfg.CheckpointDir, w.seq, signed); err != nil {
@@ -704,6 +745,23 @@ func (w *Writer) emitCheckpoint(ctx context.Context) {
 		w.cfg.Logger.Error("witness unavailable; checkpoint persisted without cosignature", "error", witnessErr)
 		w.appendInternalEvent("witness_unavailable", fmt.Sprintf("witness unavailable: %v", witnessErr))
 	}
+}
+
+func verifyWitnessCosignature(raw []byte, witnessVerifiers note.Verifiers) error {
+	if witnessVerifiers == nil {
+		return errors.New("witness verifier keyring not configured")
+	}
+	n, err := note.Open(raw, witnessVerifiers)
+	if err != nil {
+		return fmt.Errorf("verify witness cosignature: %w", err)
+	}
+	if len(n.Sigs) == 0 {
+		return errors.New("witness cosignature not verified: no trusted witness signature")
+	}
+	if _, err := ParseCheckpointBody(n.Text); err != nil {
+		return fmt.Errorf("verify cosigned checkpoint body: %w", err)
+	}
+	return nil
 }
 
 // appendInternalEvent appends a lifecycle mcp_event directly from the writer goroutine.
@@ -1077,19 +1135,20 @@ func findLatestCheckpointSize(dir string) int64 {
 // restoreLastWitnessedSize finds the newest cosigned checkpoint on disk so a restarted
 // broker resumes consistency proofs from the witness's last witnessed tree size.
 func (w *Writer) restoreLastWitnessedSize() error {
-	var witnessVerifiers note.Verifiers
-	if w.cfg.WitnessPubkeyPath != "" {
-		v, err := LoadVerifiers(w.cfg.WitnessPubkeyPath)
-		if err != nil {
-			return fmt.Errorf("load witness verifier keyring: %w", err)
+	dirs := make([]string, 0, 3)
+	addDir := func(dir string) {
+		if dir == "" {
+			return
 		}
-		witnessVerifiers = v
+		if slices.Contains(dirs, dir) {
+			return
+		}
+		dirs = append(dirs, dir)
 	}
-	dirs := []string{w.cfg.CheckpointDir}
-	if w.cfg.AnchorDir != "" && w.cfg.AnchorDir != w.cfg.CheckpointDir {
-		dirs = append(dirs, w.cfg.AnchorDir)
-	}
-	w.lastWitnessedSize = findLatestWitnessedCheckpointSize(dirs, witnessVerifiers)
+	addDir(w.cfg.CheckpointDir)
+	addDir(w.cfg.AnchorDir)
+	addDir(w.cfg.WitnessAnchorReadDir)
+	w.lastWitnessedSize = findLatestWitnessedCheckpointSize(dirs, w.witnessVerifiers)
 	return nil
 }
 

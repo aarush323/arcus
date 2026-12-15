@@ -173,6 +173,10 @@ func (w *walker) blob(path string) error {
 	}
 	raw := tok.String()
 	if len(raw) > maxBlobBytes*4/3+4 {
+		prefix, ok := decodeBase64Prefix(strings.TrimSpace(raw), 64)
+		if !ok || !hasKnownBinaryMagic(prefix) {
+			w.res.Truncated = true
+		}
 		return w.add(Leaf{Path: path, Text: "", Kind: Binary})
 	}
 	dec, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(raw))
@@ -193,13 +197,56 @@ func (w *walker) blob(path string) error {
 	return w.add(Leaf{Path: path + BlobMarker, Text: string(dec), Kind: String})
 }
 
+var knownBinaryMagics = [][]byte{
+	{0x89, 'P', 'N', 'G'},
+	{0xFF, 0xD8, 0xFF},
+	[]byte("GIF8"),
+	[]byte("%PDF"),
+	[]byte("PK\x03\x04"),
+	{0x1F, 0x8B},
+	[]byte("RIFF"),
+}
+
+func hasKnownBinaryMagic(b []byte) bool {
+	for _, magic := range knownBinaryMagics {
+		if bytes.HasPrefix(b, magic) {
+			return true
+		}
+	}
+	return false
+}
+
+// decodeBase64Prefix decodes up to maxDecoded bytes from the start of a base64 string, ignoring CR/LF line breaks.
+func decodeBase64Prefix(raw string, maxDecoded int) ([]byte, bool) {
+	need := ((maxDecoded + 2) / 3) * 4
+	buf := make([]byte, 0, need)
+	for i := 0; i < len(raw) && len(buf) < need; i++ {
+		c := raw[i]
+		if c == '\r' || c == '\n' {
+			continue
+		}
+		buf = append(buf, c)
+	}
+	n := (len(buf) / 4) * 4
+	if n == 0 {
+		return nil, false
+	}
+	dec := make([]byte, base64.StdEncoding.DecodedLen(n))
+	written, err := base64.StdEncoding.Decode(dec, buf[:n])
+	if err != nil {
+		return nil, false
+	}
+	if written > maxDecoded {
+		written = maxDecoded
+	}
+	return dec[:written], true
+}
+
 // TextLike reports whether decoded bytes are text rather than a binary format: no known binary magic number,
 // valid UTF-8, and almost entirely printable.
 func TextLike(b []byte) bool {
-	for _, magic := range [][]byte{{0x89, 'P', 'N', 'G'}, {0xFF, 0xD8, 0xFF}, []byte("GIF8"), []byte("%PDF"), []byte("PK\x03\x04"), {0x1F, 0x8B}, []byte("RIFF")} {
-		if bytes.HasPrefix(b, magic) {
-			return false
-		}
+	if hasKnownBinaryMagic(b) {
+		return false
 	}
 	if len(b) == 0 || !utf8.Valid(b) {
 		return false

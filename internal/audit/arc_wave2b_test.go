@@ -2,6 +2,8 @@ package audit
 
 import (
 	"context"
+	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -243,16 +245,19 @@ func TestWriterMaxPolicyVersionRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	digestFor := func(v int64) string {
+		return strings.Repeat(string(rune('a'+v)), 64)
+	}
 	appendReload := func(version int64, reloadErr string) {
 		t.Helper()
 		if _, err := w.Append(ctx, core.AuditInput{
 			Kind:          core.KindPolicyReload,
 			EventType:     "policy_reloaded",
 			PolicyVersion: version,
-			PolicyDigest:  strings.Repeat("c", 64),
+			PolicyDigest:  digestFor(version),
 			PolicyReload: &core.PolicyReloadRecord{
 				NewVersion: version,
-				NewDigest:  strings.Repeat("c", 64),
+				NewDigest:  digestFor(version),
 				Trigger:    "sighup",
 				Error:      reloadErr,
 			},
@@ -265,6 +270,9 @@ func TestWriterMaxPolicyVersionRecovery(t *testing.T) {
 	appendReload(9, "bundle rejected")
 	if got := w.MaxPolicyVersion(); got != 5 {
 		t.Fatalf("live MaxPolicyVersion = %d, want 5", got)
+	}
+	if got := w.MaxPolicyDigest(); got != digestFor(5) {
+		t.Fatalf("live MaxPolicyDigest = %q, want %q", got, digestFor(5))
 	}
 	if err := w.Close(ctx); err != nil {
 		t.Fatal(err)
@@ -284,5 +292,202 @@ func TestWriterMaxPolicyVersionRecovery(t *testing.T) {
 	defer func() { _ = reopened.Close(context.Background()) }()
 	if got := reopened.MaxPolicyVersion(); got != 5 {
 		t.Fatalf("recovered MaxPolicyVersion = %d, want 5", got)
+	}
+	if got := reopened.MaxPolicyDigest(); got != digestFor(5) {
+		t.Fatalf("recovered MaxPolicyDigest = %q, want %q", got, digestFor(5))
+	}
+}
+
+func readDirCkpts(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".ckpt") {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+// ARC-08 (a): an invalid witness cosignature must be rejected before it is accepted.
+func TestInvalidWitnessCosignatureRejected(t *testing.T) {
+	env := setupTestEnv(t)
+	wrongSkey, _, err := GenerateKeypair("zerotrust-witness-w1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongSigner, err := note.NewSigner(wrongSkey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sockDir, err := os.MkdirTemp("/tmp", "ztw-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "bad.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			var req WitnessRequest
+			if err := json.NewDecoder(conn).Decode(&req); err == nil {
+				idx := strings.Index(req.Checkpoint, "\n\n")
+				text := req.Checkpoint
+				if idx >= 0 {
+					text = req.Checkpoint[:idx+1]
+				}
+				signed, serr := note.Sign(&note.Note{Text: text}, wrongSigner)
+				if serr == nil {
+					lines := strings.Split(strings.TrimSpace(string(signed)), "\n")
+					cosig := lines[len(lines)-1]
+					payload, _ := json.Marshal(WitnessResponse{OK: true, Cosignature: cosig})
+					payload = append(payload, '\n')
+					_, _ = conn.Write(payload)
+				}
+			}
+			_ = conn.Close()
+		}
+	}()
+
+	w, err := Open(WriterConfig{
+		Path:               env.logPath,
+		KeyPath:            env.keyPath,
+		CheckpointDir:      env.ckptDir,
+		CheckpointRecords:  1,
+		CheckpointInterval: time.Hour,
+		WitnessSock:        sockPath,
+		WitnessPubkeyPath:  env.witnessPub,
+		BrokerID:           "broker-test",
+		Clock:              env.clock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Append(context.Background(), sampleInput(1)); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for w.Healthy() {
+		if time.Now().After(deadline) {
+			t.Fatal("invalid witness cosignature was accepted; Healthy() stayed true")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ckpts := readDirCkpts(t, env.ckptDir); len(ckpts) != 0 {
+		t.Fatalf("unexpected checkpoint persisted after invalid cosignature: %v", ckpts)
+	}
+	_ = w.Close(context.Background())
+}
+
+// ARC-08 (b): failed witness submission must not pollute CheckpointDir with an uncosigned checkpoint when fail-closed.
+func TestFailedWitnessDoesNotPolluteCheckpointDir(t *testing.T) {
+	env := setupTestEnv(t)
+	w, err := Open(WriterConfig{
+		Path:               env.logPath,
+		KeyPath:            env.keyPath,
+		CheckpointDir:      env.ckptDir,
+		CheckpointRecords:  1,
+		CheckpointInterval: time.Hour,
+		WitnessSock:        filepath.Join(env.dir, "missing-witness.sock"),
+		WitnessPubkeyPath:  env.witnessPub,
+		BrokerID:           "broker-test",
+		Clock:              env.clock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Append(context.Background(), sampleInput(1)); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for w.Healthy() {
+		if time.Now().After(deadline) {
+			t.Fatal("witness failure did not flip Healthy() false")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ckpts := readDirCkpts(t, env.ckptDir); len(ckpts) != 0 {
+		t.Fatalf("uncosigned checkpoint polluted CheckpointDir: %v", ckpts)
+	}
+	if err := w.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if ckpts := readDirCkpts(t, env.ckptDir); len(ckpts) != 0 {
+		t.Fatalf("uncosigned checkpoint polluted CheckpointDir after close: %v", ckpts)
+	}
+	data, err := os.ReadFile(env.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "witness_unavailable") {
+		t.Fatal("witness_unavailable internal event not recorded")
+	}
+}
+
+// ARC-08 (c): a read-only witness-owned anchor directory recovers lastWitnessedSize without being written by the broker.
+func TestRestartRecoveryRestoresWitnessedSizeFromWitnessAnchorReadDir(t *testing.T) {
+	env := setupTestEnv(t)
+	generateLog(t, env, 10, 10, 64<<20)
+
+	brokerVerifiers, err := LoadVerifiers(env.pubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(env.ckptDir, "latest.ckpt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := VerifyCheckpoint(raw, brokerVerifiers, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	witnessSigner, err := LoadSigner(env.witnessKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := FormatCheckpointBody(cp.Origin, cp.Size, cp.Root, cp.Head)
+	witnessSigned, err := note.Sign(&note.Note{Text: body}, witnessSigner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(witnessSigned)), "\n")
+	cosigned := AppendCosignature(raw, lines[len(lines)-1])
+	witnessAnchorDir := filepath.Join(env.dir, "witness-owned-anchor")
+	if _, err := WriteCheckpointAtomic(witnessAnchorDir, cp.Size, cosigned); err != nil {
+		t.Fatal(err)
+	}
+
+	w, err := Open(WriterConfig{
+		Path:                 env.logPath,
+		KeyPath:              env.keyPath,
+		CheckpointDir:        env.ckptDir,
+		WitnessAnchorReadDir: witnessAnchorDir,
+		WitnessPubkeyPath:    env.witnessPub,
+		BrokerID:             "broker-test",
+		Clock:                env.clock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.lastWitnessedSize != 10 {
+		t.Fatalf("lastWitnessedSize = %d, want 10 from WitnessAnchorReadDir", w.lastWitnessedSize)
+	}
+	if err := w.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if files := readDirCkpts(t, witnessAnchorDir); len(files) != 2 {
+		t.Fatalf("witness anchor dir modified unexpectedly: %v", files)
 	}
 }

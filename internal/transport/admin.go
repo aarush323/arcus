@@ -15,7 +15,7 @@ func NewAdminServer(addr string, ready func() bool, metrics http.Handler) *http.
 
 // NewAdminServerWithAuth builds the read-only admin listener with optional TLS/mTLS and/or bearer token auth (ARC-03).
 // When bearerToken is non-empty or tlsCfg has ClientCAs configured, /metrics and /readyz require either a valid
-// bearer token (when configured) or a verified mTLS client certificate (when ClientCAs is configured).
+// bearer token (when configured) or a verified mTLS client certificate with CN "soc" or "admin" (when ClientCAs is configured).
 // /healthz remains a minimal liveness endpoint returning {"status":"ok"}.
 func NewAdminServerWithAuth(addr string, ready func() bool, metrics http.Handler, tlsCfg *tls.Config, bearerToken string) *http.Server {
 	mux := http.NewServeMux()
@@ -74,14 +74,23 @@ func NewAdminServerWithAuth(addr string, ready func() bool, metrics http.Handler
 	}
 }
 
+func isAdminPeerCN(cn string) bool {
+	return cn == "soc" || cn == "admin"
+}
+
 func requireAdminAuth(hasClientCA bool, bearerToken string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if hasClientCA && r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+		hasPeerCert := hasClientCA && r.TLS != nil && len(r.TLS.PeerCertificates) > 0
+		if hasPeerCert && isAdminPeerCN(r.TLS.PeerCertificates[0].Subject.CommonName) {
 			next.ServeHTTP(w, r)
 			return
 		}
 		if bearerToken != "" && tlsutil.CheckBearer(r.Header.Get("Authorization"), bearerToken) {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if hasPeerCert {
+			http.Error(w, "client certificate unauthorized", http.StatusForbidden)
 			return
 		}
 		if bearerToken != "" {

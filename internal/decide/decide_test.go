@@ -238,3 +238,16 @@ func TestCrossAgentIsHardBlock(t *testing.T) {
 		t.Fatalf("cross-agent impersonation on a read = %v, want BLOCK", v.Outcome)
 	}
 }
+
+// Incomplete inspection (ARC-18): availability.scan_truncated is a Hard block on both requests and responses.
+func TestScanTruncatedIsHardBlock(t *testing.T) {
+	s := core.Signal{ID: "availability.scan_truncated", Family: core.FamilyAvailability, Score: 1, PValue: 1, Hard: true}
+	reqV := eng.Decide(Facts{Phase: Request, Tool: tool(core.EffectRead, core.Public), Session: trusted(), Signals: []core.Signal{s}})
+	if reqV.Outcome != core.Block || reqV.Agent.Code != "availability.scan_truncated" {
+		t.Fatalf("request scan_truncated verdict = %+v, want BLOCK/availability.scan_truncated", reqV)
+	}
+	respV := eng.Decide(Facts{Phase: Response, Tool: tool(core.EffectRead, core.Public), Session: trusted(), Signals: []core.Signal{s}})
+	if respV.Outcome != core.Block || respV.Action != core.ActionWithhold {
+		t.Fatalf("response scan_truncated verdict = %+v, want BLOCK/withhold", respV)
+	}
+}

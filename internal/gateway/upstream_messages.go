@@ -203,6 +203,24 @@ func (g *Gateway) scanUpstreamMessage(ctx context.Context, c *call, n *jsonrpc.M
 			Signals: []core.Signal{{ID: "availability.detector_timeout", Family: core.FamilyAvailability, PValue: 1, Rule: "notify/scan"}}})
 		return nil, false
 	}
+	if res.Truncated {
+		signals := append([]core.Signal(nil), res.Signals...)
+		hasTrunc := false
+		for _, s := range signals {
+			if s.ID == "availability.scan_truncated" {
+				hasTrunc = true
+				break
+			}
+		}
+		if !hasTrunc {
+			signals = append(signals, core.Signal{ID: "availability.scan_truncated", Family: core.FamilyAvailability,
+				Score: 1, PValue: 1, Hard: true, Rule: "fields/caps"})
+		}
+		c.signals = append(c.signals, signals...)
+		_ = g.audit(context.WithoutCancel(ctx), c.rc, core.AuditInput{Kind: core.KindMCPEvent, EventType: "upstream_message_withheld",
+			Signals: signals})
+		return nil, false
+	}
 	v := g.d.Decide.Decide(decide.Facts{Phase: decide.Response, AgentID: c.rc.principal.AgentID, Tool: c.facts, Signals: res.Signals,
 		Leaves: res.Leaves, FreeTextBytes: res.FreeTextBytes, HasSecrets: res.HasSecrets})
 	c.signals = append(c.signals, res.Signals...)
@@ -293,6 +311,10 @@ func (g *Gateway) scanElicitation(ctx context.Context, c *call, n *jsonrpc.Messa
 	res, err := g.d.Detect.Response(sctx, marshal(map[string][]string{"fields": texts}), c.dctx)
 	if err != nil {
 		return detect.ResponseResult{}
+	}
+	if res.Truncated {
+		res.Signals = append(res.Signals, core.Signal{ID: "availability.scan_truncated", Family: core.FamilyAvailability,
+			Score: 1, PValue: 1, Hard: true, Rule: "fields/caps"})
 	}
 	return res
 }

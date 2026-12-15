@@ -34,13 +34,14 @@ const (
 
 // StoreConfig configures the policy Store loader and live-reload triggers.
 type StoreConfig struct {
-	Path          string
-	PubkeyPath    string
-	PollInterval  time.Duration
-	AllowUnsigned bool
-	MinVersion    int64 // persisted minimum bundle version recovered from the audit log
-	OnReload      func(core.PolicyReloadRecord)
-	Now           func() time.Time // optional clock injection for tests
+	Path             string
+	PubkeyPath       string
+	PollInterval     time.Duration
+	AllowUnsigned    bool
+	MinVersion       int64  // persisted minimum bundle version recovered from the audit log
+	MinVersionDigest string // persisted digest for MinVersion (prevents same-version substitution across restarts)
+	OnReload         func(core.PolicyReloadRecord)
+	Now              func() time.Time // optional clock injection for tests
 }
 
 // Store holds the active immutable *Snapshot behind an atomic.Pointer and manages
@@ -187,6 +188,14 @@ func (s *Store) applyBytesLocked(raw []byte, keyring map[string]ed25519.PublicKe
 	if old == nil && s.cfg.MinVersion > 0 && bundle.BundleVersion < s.cfg.MinVersion {
 		err := errors.Join(ErrStalePolicyVersion,
 			fmt.Errorf("bundle_version %d is below persisted minimum version %d", bundle.BundleVersion, s.cfg.MinVersion))
+		rec := s.failRecord(trigger, start, newDigest, bundle.BundleVersion, signerKeyID, err)
+		s.notify(rec)
+		return rec, err
+	}
+	if old == nil && s.cfg.MinVersion > 0 && bundle.BundleVersion == s.cfg.MinVersion &&
+		s.cfg.MinVersionDigest != "" && newDigest != s.cfg.MinVersionDigest {
+		err := errors.Join(ErrStalePolicyVersion,
+			fmt.Errorf("bundle_version %d digest %s does not match persisted digest %s", bundle.BundleVersion, newDigest, s.cfg.MinVersionDigest))
 		rec := s.failRecord(trigger, start, newDigest, bundle.BundleVersion, signerKeyID, err)
 		s.notify(rec)
 		return rec, err

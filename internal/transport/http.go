@@ -57,11 +57,12 @@ type HTTPConfig struct {
 
 // HTTPServer enforces PROXY D3 transport rules and dispatches valid MCP messages to a gateway.Handler.
 type HTTPServer struct {
-	cfg            HTTPConfig
-	handler        gateway.Handler
-	allowedOrigins map[string]struct{}
-	allowedHosts   map[string]struct{}
-	log            *slog.Logger
+	cfg              HTTPConfig
+	handler          gateway.Handler
+	allowedOrigins   map[string]struct{}
+	allowedHostPorts map[string]struct{}
+	allowedBareHosts map[string]struct{}
+	log              *slog.Logger
 }
 
 // NewHTTPServer builds an HTTPServer wrapping handler.
@@ -89,16 +90,29 @@ func NewHTTPServer(cfg HTTPConfig, handler gateway.Handler) *HTTPServer {
 	for _, o := range cfg.AllowedOrigins {
 		origins[o] = struct{}{}
 	}
-	hosts := make(map[string]struct{}, len(cfg.AllowedHosts))
+	hostPorts := make(map[string]struct{}, len(cfg.AllowedHosts))
+	bareHosts := make(map[string]struct{}, len(cfg.AllowedHosts))
 	for _, h := range cfg.AllowedHosts {
-		hosts[strings.ToLower(h)] = struct{}{}
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		if _, port, err := net.SplitHostPort(h); err == nil && port != "" {
+			hostPorts[strings.ToLower(h)] = struct{}{}
+			continue
+		}
+		if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+			h = h[1 : len(h)-1]
+		}
+		bareHosts[strings.ToLower(h)] = struct{}{}
 	}
 	return &HTTPServer{
-		cfg:            cfg,
-		handler:        handler,
-		allowedOrigins: origins,
-		allowedHosts:   hosts,
-		log:            log,
+		cfg:              cfg,
+		handler:          handler,
+		allowedOrigins:   origins,
+		allowedHostPorts: hostPorts,
+		allowedBareHosts: bareHosts,
+		log:              log,
 	}
 }
 
@@ -161,8 +175,8 @@ func (s *HTTPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if len(s.allowedHosts) > 0 {
-		if _, ok := s.allowedHosts[strings.ToLower(r.Host)]; !ok {
+	if len(s.allowedHostPorts) > 0 || len(s.allowedBareHosts) > 0 {
+		if !s.hostAllowed(r.Host) {
 			s.preAuthReject("host_forbidden")
 			http.Error(w, "host not allowed", http.StatusForbidden)
 			return
@@ -295,6 +309,57 @@ func (s *HTTPServer) preAuthReject(reason string) {
 	if s.cfg.OnPreAuthReject != nil {
 		s.cfg.OnPreAuthReject(reason)
 	}
+}
+
+func (s *HTTPServer) hostAllowed(raw string) bool {
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n/@") {
+		return false
+	}
+	lower := strings.ToLower(raw)
+	if _, ok := s.allowedHostPorts[lower]; ok {
+		return true
+	}
+	if len(s.allowedBareHosts) == 0 {
+		return false
+	}
+	host, ok := extractHostname(lower)
+	if !ok {
+		return false
+	}
+	_, allowed := s.allowedBareHosts[host]
+	return allowed
+}
+
+func extractHostname(raw string) (string, bool) {
+	if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
+		inner := raw[1 : len(raw)-1]
+		if ip := net.ParseIP(inner); ip != nil && strings.Contains(inner, ":") {
+			return inner, true
+		}
+		return "", false
+	}
+	if strings.ContainsAny(raw, ":[]") {
+		h, p, err := net.SplitHostPort(raw)
+		if err != nil || h == "" || !isValidPort(p) {
+			return "", false
+		}
+		return h, true
+	}
+	return raw, true
+}
+
+func isValidPort(p string) bool {
+	if p == "" || len(p) > 5 {
+		return false
+	}
+	n := 0
+	for i := 0; i < len(p); i++ {
+		if p[i] < '0' || p[i] > '9' {
+			return false
+		}
+		n = n*10 + int(p[i]-'0')
+	}
+	return n >= 1 && n <= 65535
 }
 
 var singleValueSecurityHeaders = []string{

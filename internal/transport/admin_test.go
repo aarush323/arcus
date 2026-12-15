@@ -124,7 +124,7 @@ func TestAdminServerWithMTLSOrBearer(t *testing.T) {
 		}
 	}
 
-	// Valid mTLS client cert succeeds without bearer token.
+	// Valid mTLS client cert (CN=soc) succeeds without bearer token.
 	mtlsCfg, err := tlsutil.ClientConfig(caCert, clientCert, clientKey, "")
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +137,53 @@ func TestAdminServerWithMTLSOrBearer(t *testing.T) {
 		}
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("%s with mTLS client cert = %d, want 200", path, resp.StatusCode)
+			t.Fatalf("%s with mTLS CN=soc = %d, want 200", path, resp.StatusCode)
+		}
+	}
+
+	// Valid mTLS client cert (CN=admin) also succeeds without bearer token.
+	adminCert := filepath.Join(dir, "admin-client.crt")
+	adminKey := filepath.Join(dir, "admin-client.key")
+	if err := tlsutil.IssueLeaf(caCert, caKey, adminCert, adminKey, "admin", nil, nil, false, true); err != nil {
+		t.Fatal(err)
+	}
+	adminCfg, err := tlsutil.ClientConfig(caCert, adminCert, adminKey, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminHTTP := &http.Client{Transport: &http.Transport{TLSClientConfig: adminCfg}}
+	for _, path := range []string{"/metrics", "/readyz"} {
+		resp, err := adminHTTP.Get(ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s with mTLS CN=admin = %d, want 200", path, resp.StatusCode)
+		}
+	}
+
+	// Ordinary agent client certs signed by the same CA must be rejected with 403 Forbidden.
+	for _, cn := range []string{"agent-client", "finance"} {
+		agentCert := filepath.Join(dir, cn+".crt")
+		agentKey := filepath.Join(dir, cn+".key")
+		if err := tlsutil.IssueLeaf(caCert, caKey, agentCert, agentKey, cn, nil, nil, false, true); err != nil {
+			t.Fatal(err)
+		}
+		agentCfg, err := tlsutil.ClientConfig(caCert, agentCert, agentKey, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		agentHTTP := &http.Client{Transport: &http.Transport{TLSClientConfig: agentCfg}}
+		for _, path := range []string{"/metrics", "/readyz"} {
+			resp, err := agentHTTP.Get(ts.URL + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("%s with mTLS CN=%s = %d, want 403", path, cn, resp.StatusCode)
+			}
 		}
 	}
 }

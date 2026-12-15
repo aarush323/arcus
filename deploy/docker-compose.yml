@@ -43,9 +43,9 @@ services:
         # Audit and witness Ed25519 keys (separate trust domains, idempotent).
         zt-bench audit-keygen --name zt-broker --key /shared/broker/audit.key --pub /shared/public/audit.pub
         zt-bench audit-keygen --name zerotrust-witness-w1 --key /shared/witness-keys/witness.key --pub /shared/public/witness.pub
-        # Mint sample agent tokens in offline issuer volume (never mounted into broker/soc/sim).
-        acmesim-issuer --mint --keys /shared/issuer/issuer.json --agent finance --task-id demo-finance --out /shared/issuer/finance.token
-        acmesim-issuer --mint --keys /shared/issuer/issuer.json --agent hr --task-id demo-hr --out /shared/issuer/hr.token
+        # Mint sample agent tokens bound to client.crt (RFC 8705 cnf.x5t#S256) in offline issuer volume.
+        acmesim-issuer --mint --keys /shared/issuer/issuer.json --cert-thumbprint /shared/issuer/pki/client.crt --agent finance --task-id demo-finance --out /shared/issuer/finance.token
+        acmesim-issuer --mint --keys /shared/issuer/issuer.json --cert-thumbprint /shared/issuer/pki/client.crt --agent hr --task-id demo-hr --out /shared/issuer/hr.token
         # Policy-signing key stays strictly inside offline issuer volume; only policy.pub goes to public keys.
         if [ ! -f /shared/issuer/policy.key ]; then
           zt-policy keygen --key-id demo-policy-k1 --out-key /shared/issuer/policy.key --out-pub /shared/public/policy.pub
@@ -192,6 +192,8 @@ services:
     restart: unless-stopped
 
   broker:
+    # models.lock ships onnxruntime-linux-x64; target linux/amd64 explicitly so ARM64 hosts run via emulation cleanly.
+    platform: linux/amd64
     build:
       context: ..
       dockerfile: deploy/Dockerfile.broker
@@ -220,6 +222,7 @@ services:
       ZT_TLS_CERT_PATH: "/var/lib/zt/broker-keys/broker.crt"
       ZT_TLS_KEY_PATH: "/var/lib/zt/broker-keys/broker.key"
       ZT_TLS_CLIENT_CA_PATH: "/var/lib/zt/public/ca.crt"
+      ZT_TLS_REQUIRE_CLIENT_CERT: "true"
       ZT_ADMIN_ADDR: "0.0.0.0:9090"
       ZT_ADMIN_TLS_CERT_PATH: "/var/lib/zt/broker-keys/broker.crt"
       ZT_ADMIN_TLS_KEY_PATH: "/var/lib/zt/broker-keys/broker.key"
@@ -251,6 +254,7 @@ services:
       ZT_TOKEN_TYP: "at+jwt"
       ZT_TOKEN_MAX_TTL: "1h"
       ZT_TOKEN_REPLAY_MODE: "allow_reuse"
+      ZT_TOKEN_REQUIRE_CNF: "true"
       ZT_TOKEN_AGENT_CLAIM: "sub"
       # Policy (read-only volume; only public verification key mounted)
       ZT_POLICY_PATH: "/var/lib/zt/policy/acme.yaml"
@@ -264,6 +268,7 @@ services:
       ZT_AUDIT_FORMAT: "native"
       ZT_AUDIT_WITNESS_SOCK: "/var/lib/zt/witness/sock/witness.sock"
       ZT_AUDIT_WITNESS_PUBKEY_PATH: "/var/lib/zt/public/witness.pub"
+      ZT_AUDIT_WITNESS_ANCHOR_READ_DIR: "/var/lib/zt/witness/anchor"
       # Detectors (DETECT §10)
       ZT_DETECTORS: "all"
       ZT_MODELS_DIR: "/opt/zt/models"

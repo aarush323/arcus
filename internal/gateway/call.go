@@ -214,6 +214,7 @@ func (g *Gateway) decideRequest(ctx context.Context, c *call, sv core.SessionVie
 func (g *Gateway) stepUp(ctx context.Context, c *call, sv core.SessionView, args map[string]any) bool {
 	rc := c.rc
 	g.d.Sessions.Apply(rc.principal.Scope, core.SessionDelta{StepUp: true})
+	c.verdict.Delta.StepUp = false
 	remaining := time.Until(rc.start.Add(g.d.CallTimeout)) - approverReserve
 	budget := min(approverMax, remaining)
 	if budget <= 0 || g.d.Approver == nil {

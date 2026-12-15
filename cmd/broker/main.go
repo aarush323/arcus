@@ -67,7 +67,7 @@ func run() error {
 		CheckpointRecords: cfg.Audit.CheckpointRecords, CheckpointInterval: cfg.Audit.CheckpointInterval,
 		FlushRecords: cfg.Audit.FlushRecords, FlushWait: cfg.Audit.FlushWait, RotateBytes: cfg.Audit.RotateBytes,
 		AnchorDir: cfg.Audit.AnchorDir, WitnessSock: cfg.Audit.WitnessSock,
-		WitnessPubkeyPath: cfg.Audit.WitnessPubkeyPath, Format: cfg.Audit.Format,
+		WitnessPubkeyPath: cfg.Audit.WitnessPubkeyPath, WitnessAnchorReadDir: cfg.Audit.WitnessAnchorReadDir, Format: cfg.Audit.Format,
 		IncludeRedactedArgs: cfg.Audit.IncludeRedactedArgs, BrokerID: brokerID, Logger: log,
 	})
 	if err != nil {
@@ -102,13 +102,12 @@ func run() error {
 			metrics.AuditAppendFailed()
 		}
 	}
-	store, rec, err := policy.NewStore(policy.StoreConfig{Path: cfg.Policy.Path, PubkeyPath: cfg.Policy.PubkeyPath,
+	store, _, err := policy.NewStore(policy.StoreConfig{Path: cfg.Policy.Path, PubkeyPath: cfg.Policy.PubkeyPath,
 		PollInterval: cfg.Policy.PollInterval, AllowUnsigned: cfg.Policy.AllowUnsigned,
-		MinVersion: auditor.MaxPolicyVersion(), OnReload: onReload})
+		MinVersion: auditor.MaxPolicyVersion(), MinVersionDigest: auditor.MaxPolicyDigest(), OnReload: onReload})
 	if err != nil {
 		return fmt.Errorf("policy: %w", err)
 	}
-	onReload(rec)
 	go func() {
 		if err := store.WatchSignals(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			log.Error("policy watch stopped", "err", err.Error())

@@ -151,7 +151,7 @@ func (e *Engine) hardBlock(f Facts) (core.Signal, bool) {
 		}
 		id := string(s.ID)
 		switch {
-		case id == "exfil.canary", id == "escalation.self_grant", id == "escalation.cross_agent", strings.HasPrefix(id, "integrity."):
+		case id == "exfil.canary", id == "escalation.self_grant", id == "escalation.cross_agent", id == "availability.scan_truncated", strings.HasPrefix(id, "integrity."):
 			return s, true
 		case (id == "exfil.tainted_value" || id == "exfil.secret") && f.External:
 			return s, true
@@ -270,10 +270,14 @@ func (e *Engine) response(f Facts) core.Verdict {
 		v.Action = core.ActionPassLabel
 	}
 	for _, s := range f.Signals {
-		if strings.HasPrefix(string(s.ID), "integrity.") {
+		if strings.HasPrefix(string(s.ID), "integrity.") || s.ID == "availability.scan_truncated" {
 			v.Outcome, v.Action = core.Block, core.ActionWithhold
 			v.Contributions = []core.Contribution{{Signal: s.ID, Share: 1, Where: s.Where}}
-			e.finish(&v, f, "integrity")
+			cause := "integrity"
+			if s.ID == "availability.scan_truncated" {
+				cause = "availability"
+			}
+			e.finish(&v, f, cause)
 			return v
 		}
 	}

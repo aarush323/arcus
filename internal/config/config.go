@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -92,10 +93,11 @@ type Audit struct {
 	FlushRecords        int
 	FlushWait           time.Duration
 	RotateBytes         int64
-	AnchorDir           string
-	WitnessSock         string
-	WitnessPubkeyPath   string
-	Format              string // native | sandbox
+	AnchorDir            string
+	WitnessSock          string
+	WitnessPubkeyPath    string
+	WitnessAnchorReadDir string
+	Format               string // native | sandbox
 	IncludeRedactedArgs bool
 }
 
@@ -240,6 +242,7 @@ func Load(get Lookup) (*Config, error) {
 	a.AnchorDir = r.str("ZT_AUDIT_ANCHOR_DIR", "")
 	a.WitnessSock = r.str("ZT_AUDIT_WITNESS_SOCK", "")
 	a.WitnessPubkeyPath = r.str("ZT_AUDIT_WITNESS_PUBKEY_PATH", "")
+	a.WitnessAnchorReadDir = r.str("ZT_AUDIT_WITNESS_ANCHOR_READ_DIR", "")
 	a.Format = r.oneOf("ZT_AUDIT_FORMAT", "native", "native", "sandbox")
 	a.IncludeRedactedArgs = r.boolean("ZT_AUDIT_INCLUDE_REDACTED_ARGS", false)
 
@@ -446,12 +449,35 @@ func (r *reader) checkStrict(c *Config) {
 	if c.Audit.WitnessSock == "" || c.Audit.WitnessPubkeyPath == "" {
 		r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires ZT_AUDIT_WITNESS_SOCK and ZT_AUDIT_WITNESS_PUBKEY_PATH"))
 	}
-	if c.Identity.ReplayMode == "allow_reuse" && p.TLSClientCAPath == "" {
-		r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires ZT_TOKEN_REPLAY_MODE=single_use or ZT_TLS_CLIENT_CA_PATH for mTLS sender constraint"))
+	if c.Identity.ReplayMode == "allow_reuse" {
+		if p.Downstream == "http" {
+			if p.TLSClientCAPath == "" || !p.TLSRequireClientCert || !c.Identity.RequireClientCert {
+				r.errs = append(r.errs, errors.New("ZT_STRICT_MODE with ZT_TOKEN_REPLAY_MODE=allow_reuse on HTTP downstream requires ZT_TLS_CLIENT_CA_PATH, ZT_TLS_REQUIRE_CLIENT_CERT=true, and ZT_TOKEN_REQUIRE_CNF=true"))
+			}
+		} else if p.TLSClientCAPath == "" {
+			r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires ZT_TOKEN_REPLAY_MODE=single_use or ZT_TLS_CLIENT_CA_PATH for mTLS sender constraint"))
+		}
+	}
+	if p.AdminAddr != "" && !isLoopbackAddr(p.AdminAddr) {
+		if p.AdminTLSCertPath == "" || p.AdminTLSKeyPath == "" {
+			r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires ZT_ADMIN_TLS_CERT_PATH and ZT_ADMIN_TLS_KEY_PATH for non-loopback ZT_ADMIN_ADDR"))
+		}
+		if p.AdminTokenPath == "" && p.AdminTLSClientCAPath == "" {
+			r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires ZT_ADMIN_TOKEN_PATH or ZT_ADMIN_TLS_CLIENT_CA_PATH for non-loopback ZT_ADMIN_ADDR"))
+		}
 	}
 	if c.Telemetry.TraceEndpoint != "" && !strings.HasPrefix(c.Telemetry.TraceEndpoint, "https://") {
 		r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires https:// OTLP trace endpoint"))
 	}
+}
+
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
 func isLoopbackURL(raw string) bool {

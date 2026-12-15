@@ -196,10 +196,33 @@ func (b *Broker) refreshUpstreamSession(ctx context.Context) error {
 	return nil
 }
 
+type healthyAuditor interface {
+	Healthy() bool
+}
+
+func (b *Broker) auditorHealthy() bool {
+	if b.cfg.Audit == nil {
+		return true
+	}
+	if h, ok := any(b.cfg.Audit).(healthyAuditor); ok {
+		return h.Healthy()
+	}
+	return true
+}
+
 // ServeHTTP serves GET /healthz, GET /readyz, GET /mcp (405), and POST /mcp (JSON-RPC 2.0 Streamable HTTP).
 func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
-	case "/healthz", "/readyz":
+	case "/healthz":
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok\n"))
+		return
+	case "/readyz":
+		if !b.auditorHealthy() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("audit unhealthy\n"))
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
 		return
@@ -299,6 +322,10 @@ func (b *Broker) handleToolsList(w http.ResponseWriter, r *http.Request, req rpc
 }
 
 func (b *Broker) handleToolsCall(w http.ResponseWriter, r *http.Request, req rpcRequest) {
+	if !b.auditorHealthy() {
+		writeJSON(w, http.StatusServiceUnavailable, rpcErrorResp(req.ID, -32603, "audit log unavailable"))
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), b.cfg.CallTimeout)
 	defer cancel()
 
@@ -437,6 +464,10 @@ func (b *Broker) handleToolsCall(w http.ResponseWriter, r *http.Request, req rpc
 		facts = snap.ToolFactsFor(toolSpec, cls, ev.ClassExact)
 	} else {
 		facts = core.ToolFacts{Tool: p.Name, Effect: core.EffectWrite, Class: resClass}
+	}
+	if !resMeta.ClassKnown && facts.Class < core.Restricted {
+		facts.Class = core.Restricted
+		facts.ClassExact = false
 	}
 	if extContent {
 		facts.TrustSource = core.Untrusted
@@ -592,6 +623,34 @@ func (b *Broker) handleToolsCall(w http.ResponseWriter, r *http.Request, req rpc
 		writeJSON(w, http.StatusOK, rpcResultResp(req.ID, callToolResult(placeholder, decision, reason, upIsErr)))
 		return
 	}
+	if respDet.MLFailed != nil && facts.Effect != core.EffectRead {
+		// Tool already executed upstream: withhold output and report MONITOR (never BLOCK after execution).
+		if decision == "ALLOW" {
+			decision = "MONITOR"
+		}
+		placeholder := "[output withheld by broker: inspection failed]"
+		reason = "response ML classifier unavailable; output withheld"
+		sigIDs = append(sigIDs, signalIDs(respDet.Signals)...)
+		sigIDs = append(sigIDs, "availability.ml_timeout")
+		delta := verdict.Delta
+		delta.MarkUntrusted = true
+		delta.Call = &core.RecentCall{Tool: p.Name, ArgsHash: sha256.Sum256(argsRaw), Outcome: verdict.Outcome, At: time.Now()}
+		if reqDet.TaintedBytes > 0 {
+			addSentTainted(&delta, toolSpec, facts, reqDet.TaintedBytes)
+		}
+		b.cfg.Sessions.Apply(scope, delta)
+		if aerr := b.writeAudit(audit.SandboxRecord{
+			RunID: runID, Agent: agent, Tool: p.Name, Args: redactedArgs, Decision: decision, Reason: reason,
+			Resource: resID, Action: resAction, Classification: facts.Class.String(), Signals: sigIDs,
+			PolicyIDs: policyIDs, TrustScore: &trust, RiskScore: &risk, Approved: approvedPtr, Executed: boolPtr(true),
+		}); aerr != nil {
+			b.handlePostExecAuditFailure(w, req.ID, facts.Effect, runID, agent, p.Name, decision, aerr)
+			return
+		}
+		upIsErr := upstreamIsError(upRaw)
+		writeJSON(w, http.StatusOK, rpcResultResp(req.ID, callToolResult(placeholder, decision, reason, upIsErr)))
+		return
+	}
 
 	rv := b.cfg.Decide.Decide(decide.Facts{
 		Phase:         decide.Response,
@@ -605,6 +664,11 @@ func (b *Broker) handleToolsCall(w http.ResponseWriter, r *http.Request, req rpc
 	})
 	if extContent {
 		rv.Delta.MarkUntrusted = true
+	}
+	if respDet.MLFailed != nil {
+		// Read path: deterministic verdict stands with a MONITOR floor and the scope marked untrusted.
+		rv.Delta.MarkUntrusted = true
+		rv.Outcome = core.Stricter(rv.Outcome, core.AllowWithMonitoring)
 	}
 	if respDet.Taint != nil {
 		rv.Delta.AddTaint = append(rv.Delta.AddTaint, *respDet.Taint)
@@ -1110,12 +1174,16 @@ func truncateAuditBytes(s string, maxBytes int) string {
 	return s[:lastValid]
 }
 
-func withheldInjectionPlaceholder() json.RawMessage {
+func withheldPlaceholder(text string, upRaw json.RawMessage) json.RawMessage {
 	raw, _ := json.Marshal(map[string]any{
-		"content": []map[string]any{{"type": "text", "text": "[output withheld by broker: prompt injection detected]"}},
-		"isError": false,
+		"content": []map[string]any{{"type": "text", "text": text}},
+		"isError": upstreamIsError(upRaw),
 	})
 	return raw
+}
+
+func withheldInjectionPlaceholder(upRaw json.RawMessage) json.RawMessage {
+	return withheldPlaceholder("[output withheld by broker: prompt injection detected]", upRaw)
 }
 
 func applyResponseAction(
@@ -1126,13 +1194,20 @@ func applyResponseAction(
 	purifyFn func(string, string) (string, bool),
 	decision, reason string,
 ) (json.RawMessage, string, string) {
+	if rv.Action == core.ActionWithhold {
+		// ActionWithhold is a full withhold: never downgrade it to partial sanitization.
+		if decision == "ALLOW" {
+			decision = "MONITOR"
+		}
+		return withheldInjectionPlaceholder(upRaw), decision, "suspicious content withheld from tool output"
+	}
 	if decision == "ALLOW" {
 		decision = "MONITOR"
 		reason = "suspicious span purified from tool output"
 	}
 	// Prefer sentence-level purification so legitimate tool output survives for live LLM agents while
-	// injected instructions are stripped; fall back to full withhold whenever purification cannot isolate
-	// or would leave a withheld payload unchanged.
+	// injected instructions are stripped; fall back to full withhold when purification cannot isolate
+	// or would leave the payload unchanged.
 	sanVerdict := rv
 	if len(sanVerdict.QuarantinePaths) == 0 {
 		for _, l := range respDet.Leaves {
@@ -1147,15 +1222,11 @@ func applyResponseAction(
 	if len(sanVerdict.QuarantinePaths) > 0 || len(respDet.SecretValues) > 0 {
 		san, serr = detect.Sanitize(jsontext.Value(upRaw), sanVerdict, respDet.SecretValues, purifyFn)
 	}
-	if rv.Action == core.ActionWithhold &&
-		(len(sanVerdict.QuarantinePaths) == 0 || serr != nil || len(san) == 0 || jsonEqual(san, upRaw)) {
-		return withheldInjectionPlaceholder(), decision, "suspicious content withheld from tool output"
-	}
 	if serr == nil && len(san) > 0 {
 		return json.RawMessage(san), decision, reason
 	}
-	if rv.Action == core.ActionWithhold || rv.Action == core.ActionSanitize {
-		return withheldInjectionPlaceholder(), decision, "suspicious content withheld from tool output"
+	if rv.Action == core.ActionSanitize {
+		return withheldInjectionPlaceholder(upRaw), decision, "suspicious content withheld from tool output"
 	}
 	return upRaw, decision, reason
 }

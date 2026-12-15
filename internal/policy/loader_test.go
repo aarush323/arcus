@@ -3,6 +3,8 @@ package policy_test
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -269,6 +271,60 @@ func TestStorePersistentAntiRollbackAcrossRestart(t *testing.T) {
 	}
 	if err := restartedAuditor.Close(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStoreStartupSameVersionDigestBinding(t *testing.T) {
+	dir := t.TempDir()
+	pub, priv, err := policy.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	krBytes, _ := policy.MarshalKeyring(map[string]ed25519.PublicKey{"k1": pub})
+	krPath := filepath.Join(dir, "keyring.json")
+	if err := os.WriteFile(krPath, krBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	polPath := filepath.Join(dir, "bundle.dsse.json")
+
+	yamlA := []byte(strings.Replace(minimalValidYAML(), "bundle_version: 1", "bundle_version: 5", 1))
+	yamlB := []byte(strings.Replace(string(yamlA), `description: "Minimal valid test policy"`, `description: "Substituted same-version policy"`, 1))
+	sumA := sha256.Sum256(yamlA)
+	digestA := hex.EncodeToString(sumA[:])
+	sumB := sha256.Sum256(yamlB)
+	digestB := hex.EncodeToString(sumB[:])
+	if digestA == digestB {
+		t.Fatal("test bundles unexpectedly have the same digest")
+	}
+
+	// Matching persisted digest at MinVersion loads normally.
+	signBundleToFile(t, polPath, yamlA, "k1", priv)
+	store, rec, err := policy.NewStore(policy.StoreConfig{
+		Path:             polPath,
+		PubkeyPath:       krPath,
+		MinVersion:       5,
+		MinVersionDigest: digestA,
+	})
+	if err != nil {
+		t.Fatalf("matching digest startup failed: %v", err)
+	}
+	if store.Current().BundleVersion != 5 || rec.NewDigest != digestA {
+		t.Fatalf("unexpected active snapshot/record: v=%d rec=%+v", store.Current().BundleVersion, rec)
+	}
+
+	// Same bundle_version with a different digest must be rejected on startup.
+	signBundleToFile(t, polPath, yamlB, "k1", priv)
+	_, rec, err = policy.NewStore(policy.StoreConfig{
+		Path:             polPath,
+		PubkeyPath:       krPath,
+		MinVersion:       5,
+		MinVersionDigest: digestA,
+	})
+	if !errors.Is(err, policy.ErrStalePolicyVersion) {
+		t.Fatalf("same-version substituted bundle: expected ErrStalePolicyVersion, got %v", err)
+	}
+	if rec.Error == "" || rec.NewVersion != 5 || rec.NewDigest != digestB {
+		t.Fatalf("unexpected failure record: %+v", rec)
 	}
 }
 

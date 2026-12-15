@@ -90,6 +90,27 @@ func (g *Gateway) scanRequestPayload(ctx context.Context, rc *reqCtx, facts core
 				Reason: "The request could not be inspected, so it was not sent.", Hint: "Retry the request."}},
 			[]core.Signal{{ID: "availability.detector_timeout", Family: core.FamilyAvailability, PValue: 1, Rule: "request/scan"}}, false
 	}
+	if res.Truncated {
+		signals := append([]core.Signal(nil), res.Signals...)
+		hasTrunc := false
+		for _, s := range signals {
+			if s.ID == "availability.scan_truncated" {
+				hasTrunc = true
+				break
+			}
+		}
+		if !hasTrunc {
+			signals = append(signals, core.Signal{ID: "availability.scan_truncated", Family: core.FamilyAvailability,
+				Score: 1, PValue: 1, Hard: true, Rule: "fields/caps"})
+		}
+		return core.Verdict{
+			Outcome:       core.Block,
+			Contributions: []core.Contribution{{Signal: "availability.scan_truncated", Share: 1}},
+			Agent: core.AgentExplanation{Code: "availability.scan_truncated",
+				Reason: "The request was too large to inspect completely, so it was blocked.",
+				Hint:   "Reduce the size of the request."},
+		}, signals, false
+	}
 	flows := rc.snap.EvaluateFlows(policy.FlowRequest{AgentID: rc.principal.AgentID, ToolName: facts.Tool,
 		CarriedClasses: res.CarriedClasses, DestinationExternal: res.External})
 	// This payload is a request side channel: like a tool argument, it must carry no Hard signal and no data-flow

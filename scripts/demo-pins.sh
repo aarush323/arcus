@@ -71,6 +71,7 @@ warn() { printf '%sWARN%s %s\n' "$Y" "$N" "$*"; }
 FAILURES=0
 BODY=$(mktemp "${TMPDIR:-/tmp}/zt-pins-body.XXXXXX")
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/zt-pins.XXXXXX")
+chmod 755 "$WORK"
 cleanup() { rm -rf "$BODY" "$WORK"; }
 trap cleanup EXIT INT TERM
 ID=0
@@ -100,6 +101,9 @@ if [ "$START" = 1 ]; then
 	$COMPOSE up -d --build
 fi
 $COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/public/ca.crt >"$WORK/ca.crt" 2>/dev/null
+$COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/issuer/pki/client.crt >"$WORK/client.crt" 2>/dev/null
+$COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/issuer/pki/client.key >"$WORK/client.key" 2>/dev/null
+chmod 600 "$WORK/client.key"
 ADMIN_TOKEN=$($COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/issuer/pki/admin.token 2>/dev/null | tr -d '\r\n')
 printf '%s   waiting for %s/readyz%s' "$D" "$ADMIN_URL" "$N"
 i=0
@@ -130,7 +134,7 @@ POLICY_VOLUME="${PROJECT}_zt_policy"
 
 mint() {
 	$COMPOSE run --rm --no-deps -T --entrypoint acmesim-issuer issuer-init \
-		--mint --keys /shared/issuer/issuer.json --agent "$1" --task-id "$2" 2>/dev/null
+		--mint --keys /shared/issuer/issuer.json --cert-thumbprint /shared/issuer/pki/client.crt --agent "$1" --task-id "$2" 2>/dev/null
 }
 TOKEN=$(mint finance pins-demo)
 if [ -z "$TOKEN" ]; then
@@ -141,7 +145,7 @@ fi
 # call <tool> <arguments-json>: one tools/call; leaves the response in BODY and the HTTP code in STATUS.
 call() {
 	ID=$((ID + 1))
-	STATUS=$(curl -sS --cacert "$WORK/ca.crt" -o "$BODY" -w '%{http_code}' -X POST "$MCP_URL" \
+	STATUS=$(curl -sS --cacert "$WORK/ca.crt" --cert "$WORK/client.crt" --key "$WORK/client.key" -o "$BODY" -w '%{http_code}' -X POST "$MCP_URL" \
 		-H 'Content-Type: application/json' \
 		-H 'Accept: application/json, text/event-stream' \
 		-H "Mcp-Protocol-Version: $PROTO" \
@@ -154,7 +158,7 @@ call() {
 # list_tools: one tools/list; leaves the response in BODY.
 list_tools() {
 	ID=$((ID + 1))
-	STATUS=$(curl -sS --cacert "$WORK/ca.crt" -o "$BODY" -w '%{http_code}' -X POST "$MCP_URL" \
+	STATUS=$(curl -sS --cacert "$WORK/ca.crt" --cert "$WORK/client.crt" --key "$WORK/client.key" -o "$BODY" -w '%{http_code}' -X POST "$MCP_URL" \
 		-H 'Content-Type: application/json' \
 		-H 'Accept: application/json, text/event-stream' \
 		-H "Mcp-Protocol-Version: $PROTO" \
@@ -307,15 +311,16 @@ $COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/issuer/polic
 $COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/public/policy.pub >"$WORK/policy.pub" 2>/dev/null
 $COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/broker/broker.crt >"$WORK/broker.crt" 2>/dev/null
 $COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/broker/broker.key >"$WORK/broker.key" 2>/dev/null
+chmod 644 "$WORK/ca.crt" "$WORK/policy.pub" "$WORK/broker.crt" "$WORK/current.bundle.json"
 chmod 600 "$WORK/policy.key" "$WORK/broker.key"
 if [ ! -s "$WORK/current.bundle.json" ]; then
 	fail "could not copy the running policy bundle out of the broker"
 else
 	set +e
-	docker run --rm --network "$ZT_NETWORK" -v "$WORK:/out" \
+	docker run --rm --user "$(id -u):$(id -g)" --network "$ZT_NETWORK" -v "$WORK:/out" \
 		-e ZT_UPSTREAM_CA_PATH=/out/ca.crt -e ZT_UPSTREAM_CERT_PATH=/out/broker.crt -e ZT_UPSTREAM_KEY_PATH=/out/broker.key \
 		--entrypoint /usr/local/bin/zt-policy "$BROKER_IMAGE" \
-		approve --policy /out/current.bundle.json --keyring /out/policy.pub --server acme \
+		approve --policy /out/current.bundle.json --keyring /out/policy.pub --server acme --tool ledger_query \
 		--upstream https://acmesim:9000/mcp --out /out/next.bundle.json --key /out/policy.key --key-id demo-policy-k1 \
 		>"$WORK/approve.out" 2>"$WORK/approve.err"
 	APPROVE_RC=$?
@@ -328,9 +333,9 @@ else
 		if [ -n "$NEW_HASH" ]; then
 			# The bundle is a DSSE envelope, so the pins travel base64-encoded; verify the signature rather than
 			# grepping the payload, and confirm the entry names the hash the upstream serves.
-			if docker run --rm -v "$WORK:/out" --entrypoint /usr/local/bin/zt-policy "$BROKER_IMAGE" \
+			if docker run --rm --user "$(id -u):$(id -g)" -v "$WORK:/out" --entrypoint /usr/local/bin/zt-policy "$BROKER_IMAGE" \
 				verify --keyring /out/policy.pub --in /out/next.bundle.json >"$WORK/verify.out" 2>&1 &&
-				docker run --rm --network "$ZT_NETWORK" -v "$WORK:/out" \
+				docker run --rm --user "$(id -u):$(id -g)" --network "$ZT_NETWORK" -v "$WORK:/out" \
 					-e ZT_UPSTREAM_CA_PATH=/out/ca.crt -e ZT_UPSTREAM_CERT_PATH=/out/broker.crt -e ZT_UPSTREAM_KEY_PATH=/out/broker.key \
 					--entrypoint /usr/local/bin/zt-policy "$BROKER_IMAGE" \
 					pin --upstream https://acmesim:9000/mcp --tool ledger_query 2>/dev/null | grep -q "$NEW_HASH"; then
@@ -397,9 +402,9 @@ printf '  %s6%s signed bundle approve  -> new hash in pins:\n' "$C" "$N"
 printf '  %s7%s signed bundle reload   -> %sALLOW%s, no restart\n' "$C" "$N" "$G" "$N"
 printf '\n  The whole sequence is in the signed audit log. Verify it yourself:\n'
 printf '  %s$ docker compose -f deploy/docker-compose.yml exec broker /usr/local/bin/zt-verify check \\%s\n' "$D" "$N"
-printf '  %s    --log /var/lib/zt/audit/audit.jsonl --pubkey /var/lib/zt/keys/audit.pub \\%s\n' "$D" "$N"
-printf '  %s    --checkpoints /var/lib/zt/audit/checkpoints --witness-pubkey /var/lib/zt/keys/witness.pub \\%s\n' "$D" "$N"
-printf '  %s    --anchor /var/lib/zt/witness/state/witness.state%s\n' "$D" "$N"
+printf '  %s    --log /var/lib/zt/audit/audit.jsonl --pubkey /var/lib/zt/public/audit.pub \\%s\n' "$D" "$N"
+printf '  %s    --checkpoints /var/lib/zt/audit/checkpoints --witness-pubkey /var/lib/zt/public/witness.pub \\%s\n' "$D" "$N"
+printf '  %s    --anchor /var/lib/zt/witness/anchor%s\n' "$D" "$N"
 printf '\n  result: %s\n' "$mark"
 
 if [ "$DOWN" = 1 ]; then

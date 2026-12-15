@@ -187,3 +187,52 @@ func TestNonToolPayloadExtraction(t *testing.T) {
 		t.Error("absent inputResponses extracted")
 	}
 }
+
+// TestNonToolRequestTruncationFailsClosed (ARC-18): truncated prompts/get arguments and MRTR inputResponses fail
+// closed before reaching the upstream and record Hard availability.scan_truncated.
+func TestNonToolRequestTruncationFailsClosed(t *testing.T) {
+	t.Run("prompts/get", func(t *testing.T) {
+		f := promptFixture(t)
+		sid := f.handshake(t, "tok", "client-1")
+		f.up.mu.Lock()
+		f.up.sent = nil
+		f.up.mu.Unlock()
+		out := f.request("tok", sid, "prompts/get", `{"name":"ledger_summary","arguments":`+largeArgs()+`}`)
+		if out.replyError() != jsonrpc.CodeRefused {
+			t.Fatalf("code %d, want -33003", out.replyError())
+		}
+		if sent := f.up.lastSent(); sent != nil {
+			t.Fatalf("truncated prompts/get reached upstream: %s", sent.Method)
+		}
+		if !strings.Contains(string(out.msg.Error.Data), "availability.scan_truncated") {
+			t.Fatalf("refusal does not name availability.scan_truncated: %s", out.msg.Error.Data)
+		}
+		refusals := f.audit.kind(core.KindCallRefused)
+		if len(refusals) != 1 || !hasSignal(refusals[0].Signals, "availability.scan_truncated") || !isHard(refusals[0].Signals, "availability.scan_truncated") {
+			t.Fatalf("refusals = %+v, want Hard availability.scan_truncated", refusals)
+		}
+	})
+
+	t.Run("mrtr_inputResponses", func(t *testing.T) {
+		f := scanFixture(t)
+		sid := startSession(t, f)
+		f.up.mu.Lock()
+		f.up.sent = nil
+		f.up.mu.Unlock()
+		params := `{"name":"ledger_query","arguments":{"query":"Globex","range_days":30},"inputResponses":` + largeArgs() + `}`
+		out := f.request("tok", sid, "tools/call", params)
+		if out.replyError() != 0 {
+			t.Fatalf("expected tools/call refusal result, got protocol error %d", out.replyError())
+		}
+		if sent := f.up.lastSent(); sent != nil {
+			t.Fatalf("truncated inputResponses reached upstream: %s", sent.Method)
+		}
+		if !strings.Contains(resultOf(out), "availability.scan_truncated") {
+			t.Fatalf("refusal does not name availability.scan_truncated: %s", resultOf(out))
+		}
+		refusals := f.audit.kind(core.KindCallRefused)
+		if len(refusals) != 1 || !hasSignal(refusals[0].Signals, "availability.scan_truncated") || !isHard(refusals[0].Signals, "availability.scan_truncated") {
+			t.Fatalf("refusals = %+v, want Hard availability.scan_truncated", refusals)
+		}
+	})
+}

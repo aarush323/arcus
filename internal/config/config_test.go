@@ -267,6 +267,8 @@ func TestStrictModeAndOTLPHTTPS(t *testing.T) {
 		m["ZT_TLS_CERT_PATH"] = "/etc/zt/broker.crt"
 		m["ZT_TLS_KEY_PATH"] = "/etc/zt/broker.key"
 		m["ZT_TLS_CLIENT_CA_PATH"] = "/etc/zt/ca.crt"
+		m["ZT_TLS_REQUIRE_CLIENT_CERT"] = "true"
+		m["ZT_TOKEN_REQUIRE_CNF"] = "true"
 		m["ZT_UPSTREAM_URL"] = "https://acmesim:9000/mcp"
 		m["ZT_APPROVER"] = "sandbox"
 		m["ZT_APPROVER_URL"] = "https://approver:9001/approve"
@@ -278,18 +280,61 @@ func TestStrictModeAndOTLPHTTPS(t *testing.T) {
 	if _, err := Load(env(strictOK())); err != nil {
 		t.Fatalf("valid strict config rejected: %v", err)
 	}
+	// single_use does not require mTLS client certs or token cnf binding.
+	singleUse := strictOK()
+	singleUse["ZT_TOKEN_REPLAY_MODE"] = "single_use"
+	singleUse["ZT_TLS_CLIENT_CA_PATH"] = ""
+	singleUse["ZT_TLS_REQUIRE_CLIENT_CERT"] = "false"
+	singleUse["ZT_TOKEN_REQUIRE_CNF"] = "false"
+	if _, err := Load(env(singleUse)); err != nil {
+		t.Fatalf("valid strict single_use config rejected: %v", err)
+	}
+	// Non-loopback admin listener is allowed when protected by TLS + token or TLS + client CA.
+	for name, extra := range map[string]map[string]string{
+		"non-loopback admin tls+token": {
+			"ZT_ADMIN_ADDR":         "0.0.0.0:9090",
+			"ZT_ADMIN_TLS_CERT_PATH": "/etc/zt/admin.crt",
+			"ZT_ADMIN_TLS_KEY_PATH":  "/etc/zt/admin.key",
+			"ZT_ADMIN_TOKEN_PATH":    "/etc/zt/admin.token",
+		},
+		"non-loopback admin tls+mtls": {
+			"ZT_ADMIN_ADDR":              "0.0.0.0:9090",
+			"ZT_ADMIN_TLS_CERT_PATH":     "/etc/zt/admin.crt",
+			"ZT_ADMIN_TLS_KEY_PATH":      "/etc/zt/admin.key",
+			"ZT_ADMIN_TLS_CLIENT_CA_PATH": "/etc/zt/ca.crt",
+		},
+		"loopback ipv6 admin": {
+			"ZT_ADMIN_ADDR": "[::1]:9090",
+		},
+		"loopback localhost admin": {
+			"ZT_ADMIN_ADDR": "localhost:9090",
+		},
+	} {
+		mm := strictOK()
+		for k, v := range extra {
+			mm[k] = v
+		}
+		if _, err := Load(env(mm)); err != nil {
+			t.Errorf("valid strict case %s rejected: %v", name, err)
+		}
+	}
 	badStrict := map[string]map[string]string{
-		"unsigned policy":        {"ZT_POLICY_ALLOW_UNSIGNED": "true"},
-		"detectors none":         {"ZT_DETECTORS": "none"},
-		"missing tls":            {"ZT_TLS_CERT_PATH": "", "ZT_TLS_KEY_PATH": "", "ZT_TLS_CLIENT_CA_PATH": ""},
-		"missing allowed hosts":  {"ZT_ALLOWED_HOSTS": ""},
-		"plaintext upstream":     {"ZT_UPSTREAM_URL": "http://acmesim:9000/mcp"},
-		"plaintext approver":     {"ZT_APPROVER_URL": "http://approver:9001/approve"},
-		"missing approver key":   {"ZT_APPROVER_PUBKEY_PATH": ""},
-		"missing witness sock":   {"ZT_AUDIT_WITNESS_SOCK": ""},
-		"missing witness pubkey": {"ZT_AUDIT_WITNESS_PUBKEY_PATH": ""},
-		"reuse without mtls":     {"ZT_TOKEN_REPLAY_MODE": "allow_reuse", "ZT_TLS_CLIENT_CA_PATH": ""},
-		"plaintext otlp strict":  {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:4318"},
+		"unsigned policy":                    {"ZT_POLICY_ALLOW_UNSIGNED": "true"},
+		"detectors none":                     {"ZT_DETECTORS": "none"},
+		"missing tls":                        {"ZT_TLS_CERT_PATH": "", "ZT_TLS_KEY_PATH": "", "ZT_TLS_CLIENT_CA_PATH": "", "ZT_TLS_REQUIRE_CLIENT_CERT": "false"},
+		"missing allowed hosts":              {"ZT_ALLOWED_HOSTS": ""},
+		"plaintext upstream":                 {"ZT_UPSTREAM_URL": "http://acmesim:9000/mcp"},
+		"plaintext approver":                 {"ZT_APPROVER_URL": "http://approver:9001/approve"},
+		"missing approver key":               {"ZT_APPROVER_PUBKEY_PATH": ""},
+		"missing witness sock":               {"ZT_AUDIT_WITNESS_SOCK": ""},
+		"missing witness pubkey":             {"ZT_AUDIT_WITNESS_PUBKEY_PATH": ""},
+		"reuse without mtls":                 {"ZT_TOKEN_REPLAY_MODE": "allow_reuse", "ZT_TLS_CLIENT_CA_PATH": "", "ZT_TLS_REQUIRE_CLIENT_CERT": "false"},
+		"reuse without require client cert":  {"ZT_TOKEN_REPLAY_MODE": "allow_reuse", "ZT_TLS_REQUIRE_CLIENT_CERT": "false"},
+		"reuse without token cnf":            {"ZT_TOKEN_REPLAY_MODE": "allow_reuse", "ZT_TOKEN_REQUIRE_CNF": "false"},
+		"non-loopback admin without tls":     {"ZT_ADMIN_ADDR": "0.0.0.0:9090"},
+		"non-loopback wildcard admin":        {"ZT_ADMIN_ADDR": ":9090"},
+		"non-loopback admin tls without auth": {"ZT_ADMIN_ADDR": "0.0.0.0:9090", "ZT_ADMIN_TLS_CERT_PATH": "/etc/zt/admin.crt", "ZT_ADMIN_TLS_KEY_PATH": "/etc/zt/admin.key"},
+		"plaintext otlp strict":              {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:4318"},
 	}
 	for name, over := range badStrict {
 		m := strictOK()

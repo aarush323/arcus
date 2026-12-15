@@ -405,3 +405,39 @@ func TestProgressTokenRewrittenUpstream(t *testing.T) {
 		t.Fatalf("upstream progress token %q is not broker-unique", seen)
 	}
 }
+
+// TestNotificationTruncationWithheld (ARC-18): an upstream notification whose params hit extraction caps is
+// withheld (never relayed to the agent) and audited with Hard availability.scan_truncated.
+func TestNotificationTruncationWithheld(t *testing.T) {
+	f := notificationFixture(t)
+	sid := startSession(t, f)
+	up := &notifyUpstream{inner: f.up, build: func(string) []*jsonrpc.Message {
+		return []*jsonrpc.Message{{Kind: jsonrpc.KindNotification, Method: "notifications/message",
+			Params: marshalJSONRaw(largeResult())}}
+	}}
+	f.gw.d.Upstream = up
+	f.upstreamAnswers(`{"content":[{"type":"text","text":"ok"}]}`)
+
+	out := callWithProgress(f, `"pt-trunc"`, sid)
+	if out.replyError() != 0 {
+		t.Fatalf("protocol error: %d", out.replyError())
+	}
+	if len(out.notifs) != 0 {
+		t.Fatalf("truncated upstream notification was relayed: %v", out.notifs)
+	}
+	if !f.hasEvent("upstream_message_withheld") {
+		t.Fatal("truncated notification was not audited as upstream_message_withheld")
+	}
+	var found bool
+	for _, rec := range f.audit.all() {
+		if rec.EventType == "upstream_message_withheld" &&
+			hasSignal(rec.Signals, "availability.scan_truncated") &&
+			isHard(rec.Signals, "availability.scan_truncated") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("upstream_message_withheld record missing Hard availability.scan_truncated")
+	}
+}

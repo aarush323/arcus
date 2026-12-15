@@ -213,6 +213,74 @@ func TestHTTPServer_HostNotCheckedWhenUnset(t *testing.T) {
 	}
 }
 
+func TestHTTPServer_AllowedHostsPortHandling(t *testing.T) {
+	okHandler := handlerFunc(func(_ context.Context, in gateway.Inbound, out gateway.Responder) {
+		_ = out.Reply(jsonrpc.Response(in.Msg.ID, jsontext.Value(`{"ok":true}`)), http.StatusOK, nil)
+	})
+	body := `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+
+	t.Run("bare hosts accept any valid port", func(t *testing.T) {
+		h := NewHTTPServer(HTTPConfig{
+			AllowedHosts: []string{"127.0.0.1", "localhost", "broker", "::1"},
+		}, okHandler)
+		cases := []struct {
+			host string
+			want int
+		}{
+			{"127.0.0.1:8080", http.StatusOK},
+			{"127.0.0.1:18080", http.StatusOK},
+			{"127.0.0.1", http.StatusOK},
+			{"localhost:8080", http.StatusOK},
+			{"LOCALHOST:8080", http.StatusOK},
+			{"broker:8080", http.StatusOK},
+			{"[::1]:8080", http.StatusOK},
+			{"[::1]", http.StatusOK},
+			{"evil.example:8080", http.StatusForbidden},
+			{"127.0.0.1:notaport", http.StatusForbidden},
+			{"127.0.0.1:", http.StatusForbidden},
+			{"127.0.0.1:80:80", http.StatusForbidden},
+			{"127.0.0.1:70000", http.StatusForbidden},
+			{"", http.StatusForbidden},
+		}
+		for _, tc := range cases {
+			r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/mcp", strings.NewReader(body))
+			r.Host = tc.host
+			r.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			if rec.Code != tc.want {
+				t.Errorf("Host=%q: status %d, want %d", tc.host, rec.Code, tc.want)
+			}
+		}
+	})
+
+	t.Run("explicit host:port enforces exact port", func(t *testing.T) {
+		h := NewHTTPServer(HTTPConfig{
+			AllowedHosts: []string{"broker.local:8080"},
+		}, okHandler)
+		cases := []struct {
+			host string
+			want int
+		}{
+			{"broker.local:8080", http.StatusOK},
+			{"BROKER.LOCAL:8080", http.StatusOK},
+			{"broker.local:9090", http.StatusForbidden},
+			{"broker.local", http.StatusForbidden},
+			{"evil.example:8080", http.StatusForbidden},
+		}
+		for _, tc := range cases {
+			r := httptest.NewRequest(http.MethodPost, "http://broker.local:8080/mcp", strings.NewReader(body))
+			r.Host = tc.host
+			r.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			if rec.Code != tc.want {
+				t.Errorf("Host=%q: status %d, want %d", tc.host, rec.Code, tc.want)
+			}
+		}
+	})
+}
+
 func TestHTTPServer_SSESwitching(t *testing.T) {
 	h := NewHTTPServer(HTTPConfig{}, handlerFunc(func(ctx context.Context, in gateway.Inbound, out gateway.Responder) {
 		if err := out.Notify(ctx, &jsonrpc.Message{

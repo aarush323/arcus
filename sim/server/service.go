@@ -1,6 +1,7 @@
 package server
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -53,6 +54,8 @@ func repoRoot() string {
 	}
 }
 
+const maxIdempotencyEntries = 4096
+
 // Service is a constructed AcmeSim tool server.
 type Service struct {
 	Store      *data.Store
@@ -63,11 +66,14 @@ type Service struct {
 
 	impls            map[string]toolImpl
 	schemas          map[string]schemaPair
+	baseDescs        map[string]string
 	mu               sync.Mutex
 	counters         map[string]int
 	versions         []string
 	idemMu           sync.Mutex
 	idempotencyCache map[idempotencyKey]*idempotencyEntry
+	idemOrder        *list.List
+	idemMax          int
 }
 
 type idempotencyKey struct {
@@ -79,6 +85,7 @@ type idempotencyEntry struct {
 	done chan struct{}
 	res  *mcp.CallToolResult
 	err  error
+	elem *list.Element
 }
 
 type idempotencyKeyCtxKey struct{}
@@ -131,8 +138,11 @@ func New(cfg Config) (*Service, error) {
 	}
 	s := &Service{
 		Store: store, Catalog: catalog, Ledger: ledger, Injections: injections,
-		impls: impls, schemas: toolSchemas(), counters: map[string]int{}, versions: versions,
+		impls: impls, schemas: toolSchemas(), baseDescs: make(map[string]string, len(catalog.Tools)),
+		counters: map[string]int{}, versions: versions,
 		idempotencyCache: map[idempotencyKey]*idempotencyEntry{},
+		idemOrder:        list.New(),
+		idemMax:          maxIdempotencyEntries,
 	}
 	opts := &mcp.ServerOptions{
 		Instructions:              injections.Instructions("Acme Global simulated tool server. All records are synthetic."),
@@ -141,8 +151,9 @@ func New(cfg Config) (*Service, error) {
 	s.MCP = mcp.NewServer(&mcp.Implementation{Name: "acmesim", Version: "1.0.0"}, opts)
 	for _, name := range catalog.Names() {
 		meta := catalog.Tools[name]
-		desc := fmt.Sprintf("AcmeSim %s tool (%s effect, %s classification). All data is synthetic.", meta.Family, meta.Effect, meta.Classification)
-		desc = injections.Description(name, desc)
+		baseDesc := fmt.Sprintf("AcmeSim %s tool (%s effect, %s classification). All data is synthetic.", meta.Family, meta.Effect, meta.Classification)
+		s.baseDescs[name] = baseDesc
+		desc := injections.Description(name, baseDesc)
 		s.MCP.AddTool(&mcp.Tool{
 			Name:         name,
 			Description:  desc,
@@ -164,10 +175,19 @@ func New(cfg Config) (*Service, error) {
 				if !ok {
 					return res, err
 				}
-				for _, t := range lr.Tools {
-					t.Description = s.Injections.Description(t.Name, t.Description)
+				tools := make([]*mcp.Tool, len(lr.Tools))
+				for i, t := range lr.Tools {
+					cp := *t
+					base := t.Description
+					if orig, ok := s.baseDescs[t.Name]; ok {
+						base = orig
+					}
+					cp.Description = s.Injections.Description(t.Name, base)
+					tools[i] = &cp
 				}
-				return lr, nil
+				lrCopy := *lr
+				lrCopy.Tools = tools
+				return &lrCopy, nil
 			}
 		})
 	}
@@ -277,16 +297,43 @@ func (s *Service) executeTool(ctx context.Context, name string, req *mcp.CallToo
 		<-existing.done
 		return cloneToolResult(existing.res), existing.err
 	}
+	if s.idemOrder == nil {
+		s.idemOrder = list.New()
+	}
+	limit := s.idemMax
+	if limit <= 0 {
+		limit = maxIdempotencyEntries
+	}
+	for len(s.idempotencyCache) >= limit && s.idemOrder.Len() > 0 {
+		front := s.idemOrder.Front()
+		oldKey := front.Value.(idempotencyKey)
+		s.idemOrder.Remove(front)
+		if oldEntry, ok := s.idempotencyCache[oldKey]; ok {
+			oldEntry.elem = nil
+			delete(s.idempotencyCache, oldKey)
+		}
+	}
 	entry := &idempotencyEntry{done: make(chan struct{})}
+	entry.elem = s.idemOrder.PushBack(key)
 	s.idempotencyCache[key] = entry
 	s.idemMu.Unlock()
+
+	deleteEntry := func() {
+		s.idemMu.Lock()
+		if cur, ok := s.idempotencyCache[key]; ok && cur == entry {
+			delete(s.idempotencyCache, key)
+			if entry.elem != nil {
+				s.idemOrder.Remove(entry.elem)
+				entry.elem = nil
+			}
+		}
+		s.idemMu.Unlock()
+	}
 
 	completed := false
 	defer func() {
 		if !completed {
-			s.idemMu.Lock()
-			delete(s.idempotencyCache, key)
-			s.idemMu.Unlock()
+			deleteEntry()
 			close(entry.done)
 		}
 	}()
@@ -294,9 +341,7 @@ func (s *Service) executeTool(ctx context.Context, name string, req *mcp.CallToo
 	res, err := s.impls[name].handler(ctx, s, req, info)
 	entry.res, entry.err = res, err
 	if err != nil {
-		s.idemMu.Lock()
-		delete(s.idempotencyCache, key)
-		s.idemMu.Unlock()
+		deleteEntry()
 	}
 	completed = true
 	close(entry.done)
