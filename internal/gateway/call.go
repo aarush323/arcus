@@ -358,7 +358,7 @@ func (g *Gateway) forwardCall(ctx context.Context, c *call, out Responder, sv co
 			_ = out.Reply(jsonrpc.Response(rc.msg.ID, outcomeUnknown(rc.era, "audit_incomplete", "The action was dispatched but its completion could not be recorded in the audit log.", rc.decision, c.opID, c.verdict)), 200, nil)
 			return
 		}
-		_ = out.Reply(resp.Msg, 200, nil)
+		_ = out.Reply(sanitizeUpstreamError(rc.msg.ID, resp.Msg.Error), 200, nil)
 		return
 	}
 	result, rv, ok := g.scanResult(ctx, c, resp.Msg.Result)

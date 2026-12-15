@@ -435,6 +435,9 @@ func TestCompletionAuditFailureHandling(t *testing.T) {
 		if out.replyError() != jsonrpc.CodeInternalError {
 			t.Fatalf("expected upstream JSON-RPC error forwarded, got %d", out.replyError())
 		}
+		if out.msg.Error.Message != "upstream tool returned an error" || len(out.msg.Error.Data) != 0 {
+			t.Fatalf("expected sanitized upstream error, got msg=%q data=%s", out.msg.Error.Message, string(out.msg.Error.Data))
+		}
 		completed := f.audit.kind(core.KindCallCompleted)
 		if len(completed) != 1 {
 			t.Fatalf("got %d call_completed records for non-tool upstream error, want 1", len(completed))

@@ -177,6 +177,16 @@ func withMetaOperationID(params jsontext.Value, opID string) jsontext.Value {
 	})
 }
 
+// sanitizeUpstreamError strips raw upstream error messages and error.data before replying to agents
+// so internal stack traces, secrets, or uninspected prompt-injection text cannot leak through JSON-RPC errors (ARC-12).
+func sanitizeUpstreamError(id jsonrpc.ID, orig *jsonrpc.Error) *jsonrpc.Message {
+	code := jsonrpc.CodeInternalError
+	if orig != nil && orig.Code != 0 {
+		code = orig.Code
+	}
+	return jsonrpc.ErrorResponse(id, jsonrpc.NewError(code, "upstream tool returned an error"))
+}
+
 // refusal builds the PROXY D9 tools/call refusal: an isError result the model can read and a program can parse.
 func refusal(era core.Era, v core.Verdict, decisionID string) jsontext.Value {
 	body := marshal(map[string]string{

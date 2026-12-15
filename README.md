@@ -39,7 +39,10 @@ Every MCP `tools/call` traverses **two independent enforcement gates** inside an
 | **Gate 2 — Outbound Action Gate** | Agent → Tool Server | Verifies offline JWT/JWKS identity (`HTTP 401` on forged tokens), validates strict canonical JSON-RPC & pinned tool schemas, evaluates atomic least-privilege policy (`policy/acme.yaml`), and checks 222+ DLP rules, session taint, untrusted destination provenance, and cross-agent impersonation. |
 | **Evidence & Telemetry Plane** | Asynchronous / Sync Flush | Writes canonical RFC 8785 JSONL with hashed arguments (`fdatasync` before reply), links records in a SHA-256 chain co-signed by an isolated `zt-witness` Ed25519 sidecar, and streams live **OpenTelemetry** traces, **Prometheus** `/metrics`, and **OCSF** (`6003` / `2004`) security events. |
 
-Every call receives one of four explicit verdicts — **`ALLOW`**, **`ALLOW_WITH_MONITORING`**, **`STEP_UP_VALIDATION`** (cryptographically bound out-of-band human approval), or **`BLOCK`** (recoverable plain-English explanation + remediation returned to the agent so benign work self-corrects).
+Every call receives one of four explicit verdicts — **`ALLOW`**, **`ALLOW_WITH_MONITORING`**, **`STEP_UP_VALIDATION`** (Ed25519-signed, field-bound, single-use human approval receipts over mTLS in normal mode; unsigned boolean approver schema when running against the organizer-provided Sentinel Sandbox contract), or **`BLOCK`** (recoverable plain-English explanation + remediation returned to the agent so benign work self-corrects).
+
+> [!NOTE]
+> **Scope note:** The [Sentinel Sandbox](ISSUES.md#c-sentinel-sandbox--organizer-provided-constraints--observations-snt-) harness used by `sentinel check` is organizer-provided (Python v1.1.0); Arcus implements a Go broker adapter for its wire contract (`cmd/broker/sentinel.go`, `internal/sandbox/`) alongside Arcus's full zero-trust production/compose deployment (`deploy/docker-compose.yml`, enforced with `ZT_STRICT_MODE=true`, mTLS, split key volumes, and segmented networks).
 
 <br>
 

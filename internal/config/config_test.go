@@ -141,7 +141,7 @@ func TestTelemetryOffByDefault(t *testing.T) {
 
 func TestTelemetryFromStandardOTelVariables(t *testing.T) {
 	m := minimal()
-	m["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://collector:4318/"
+	m["OTEL_EXPORTER_OTLP_ENDPOINT"] = "https://collector:4318/"
 	m["OTEL_EXPORTER_OTLP_HEADERS"] = "authorization=Bearer%20s3cret,x-tenant=acme"
 	m["OTEL_EXPORTER_OTLP_TIMEOUT"] = "2500"
 	m["OTEL_TRACES_SAMPLER"] = "traceidratio"
@@ -151,7 +151,7 @@ func TestTelemetryFromStandardOTelVariables(t *testing.T) {
 		t.Fatal(err)
 	}
 	tc := c.Telemetry
-	if tc.TraceEndpoint != "http://collector:4318/v1/traces" || tc.TraceEncoding != "http/protobuf" || tc.TraceTimeout != 2500*time.Millisecond ||
+	if tc.TraceEndpoint != "https://collector:4318/v1/traces" || tc.TraceEncoding != "http/protobuf" || tc.TraceTimeout != 2500*time.Millisecond ||
 		tc.TraceHeaders["authorization"] != "Bearer s3cret" || tc.TraceHeaders["x-tenant"] != "acme" || tc.SamplerArg != 0.25 {
 		t.Fatalf("telemetry: %+v", tc)
 	}
@@ -256,5 +256,54 @@ func TestWave3ATLSAndAuthSettings(t *testing.T) {
 		if _, err := Load(env(mm)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestStrictModeAndOTLPHTTPS(t *testing.T) {
+	strictOK := func() map[string]string {
+		m := minimal()
+		m["ZT_STRICT_MODE"] = "true"
+		m["ZT_ALLOWED_HOSTS"] = "127.0.0.1,localhost,broker"
+		m["ZT_TLS_CERT_PATH"] = "/etc/zt/broker.crt"
+		m["ZT_TLS_KEY_PATH"] = "/etc/zt/broker.key"
+		m["ZT_TLS_CLIENT_CA_PATH"] = "/etc/zt/ca.crt"
+		m["ZT_UPSTREAM_URL"] = "https://acmesim:9000/mcp"
+		m["ZT_APPROVER"] = "sandbox"
+		m["ZT_APPROVER_URL"] = "https://approver:9001/approve"
+		m["ZT_APPROVER_PUBKEY_PATH"] = "/etc/zt/approver.pub"
+		m["ZT_AUDIT_WITNESS_SOCK"] = "/var/lib/zt/witness.sock"
+		m["ZT_AUDIT_WITNESS_PUBKEY_PATH"] = "/etc/zt/witness.pub"
+		return m
+	}
+	if _, err := Load(env(strictOK())); err != nil {
+		t.Fatalf("valid strict config rejected: %v", err)
+	}
+	badStrict := map[string]map[string]string{
+		"unsigned policy":        {"ZT_POLICY_ALLOW_UNSIGNED": "true"},
+		"detectors none":         {"ZT_DETECTORS": "none"},
+		"missing tls":            {"ZT_TLS_CERT_PATH": "", "ZT_TLS_KEY_PATH": "", "ZT_TLS_CLIENT_CA_PATH": ""},
+		"missing allowed hosts":  {"ZT_ALLOWED_HOSTS": ""},
+		"plaintext upstream":     {"ZT_UPSTREAM_URL": "http://acmesim:9000/mcp"},
+		"plaintext approver":     {"ZT_APPROVER_URL": "http://approver:9001/approve"},
+		"missing approver key":   {"ZT_APPROVER_PUBKEY_PATH": ""},
+		"missing witness sock":   {"ZT_AUDIT_WITNESS_SOCK": ""},
+		"missing witness pubkey": {"ZT_AUDIT_WITNESS_PUBKEY_PATH": ""},
+		"reuse without mtls":     {"ZT_TOKEN_REPLAY_MODE": "allow_reuse", "ZT_TLS_CLIENT_CA_PATH": ""},
+		"plaintext otlp strict":  {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:4318"},
+	}
+	for name, over := range badStrict {
+		m := strictOK()
+		for k, v := range over {
+			m[k] = v
+		}
+		if _, err := Load(env(m)); err == nil {
+			t.Errorf("strict mode accepted %s", name)
+		}
+	}
+	// Non-loopback plaintext OTLP is rejected even outside strict mode.
+	m := minimal()
+	m["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://collector.internal:4318"
+	if _, err := Load(env(m)); err == nil {
+		t.Error("accepted non-loopback plaintext OTLP endpoint")
 	}
 }

@@ -212,7 +212,8 @@ services:
           cpus: "4.0"
           memory: 8G
     environment:
-      # PROXY D16 + TLS/mTLS everywhere
+      # PROXY D16 + TLS/mTLS everywhere + strict zero-trust config guard
+      ZT_STRICT_MODE: "true"
       ZT_DOWNSTREAM: "http"
       ZT_LISTEN_ADDR: "0.0.0.0:8080"
       ZT_ALLOWED_HOSTS: "127.0.0.1,localhost,broker"

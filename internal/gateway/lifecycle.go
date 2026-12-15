@@ -184,7 +184,7 @@ func (g *Gateway) nonToolRead(ctx context.Context, rc *reqCtx, out Responder) {
 	}
 	if resp.Msg.Kind != jsonrpc.KindResult {
 		_ = g.completeCall(ctx, c, core.Verdict{}, nil, core.OutcomeUpstreamError, true)
-		_ = out.Reply(resp.Msg, 200, nil)
+		_ = out.Reply(sanitizeUpstreamError(rc.msg.ID, resp.Msg.Error), 200, nil)
 		return
 	}
 	result, rv, ok := g.scanResult(ctx, c, resp.Msg.Result)

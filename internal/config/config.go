@@ -56,6 +56,7 @@ type Proxy struct {
 	TLSKeyPath           string // ZT_TLS_KEY_PATH: private key for TLSCertPath
 	TLSClientCAPath      string // ZT_TLS_CLIENT_CA_PATH: CA bundle for verifying downstream mTLS client certs
 	TLSRequireClientCert bool   // ZT_TLS_REQUIRE_CLIENT_CERT: enforce mTLS client cert on downstream listener
+	StrictMode           bool   // ZT_STRICT_MODE: refuse insecure dev toggles (unsigned policy, plaintext, missing witness/hosts/approver pubkey)
 }
 
 // Identity holds the token verification settings (PROXY D7, D16).
@@ -206,6 +207,7 @@ func Load(get Lookup) (*Config, error) {
 	if p.TLSRequireClientCert && p.TLSClientCAPath == "" {
 		r.errs = append(r.errs, errors.New("ZT_TLS_REQUIRE_CLIENT_CERT requires ZT_TLS_CLIENT_CA_PATH"))
 	}
+	p.StrictMode = r.boolean("ZT_STRICT_MODE", false)
 
 	id := &c.Identity
 	id.Source = r.str("ZT_TOKEN_SOURCE", "bearer")
@@ -405,6 +407,60 @@ func (r *reader) check(c *Config) {
 	if p.SessionIdleTTL <= 0 || p.SessionIdleTTL > 24*time.Hour {
 		r.errs = append(r.errs, errors.New("ZT_SESSION_IDLE_TTL must be between 1ns and 24h"))
 	}
+	if p.StrictMode {
+		r.checkStrict(c)
+	}
+}
+
+// checkStrict refuses insecure dev/demo shortcuts when ZT_STRICT_MODE=true (ARC-12).
+func (r *reader) checkStrict(c *Config) {
+	p := c.Proxy
+	if c.Policy.AllowUnsigned {
+		r.errs = append(r.errs, errors.New("ZT_STRICT_MODE forbids ZT_POLICY_ALLOW_UNSIGNED=true"))
+	}
+	for _, d := range c.Detect.Detectors {
+		if strings.EqualFold(d, "none") {
+			r.errs = append(r.errs, errors.New("ZT_STRICT_MODE forbids ZT_DETECTORS=none"))
+			break
+		}
+	}
+	if p.Downstream == "http" {
+		if p.TLSCertPath == "" || p.TLSKeyPath == "" {
+			r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires ZT_TLS_CERT_PATH and ZT_TLS_KEY_PATH for HTTP downstream"))
+		}
+		if len(p.AllowedHosts) == 0 {
+			r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires non-empty ZT_ALLOWED_HOSTS"))
+		}
+	}
+	if p.UpstreamURL != "" && !strings.HasPrefix(p.UpstreamURL, "https://") {
+		r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires https:// ZT_UPSTREAM_URL"))
+	}
+	if p.Approver == "sandbox" {
+		if !strings.HasPrefix(p.ApproverURL, "https://") {
+			r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires https:// ZT_APPROVER_URL"))
+		}
+		if p.ApproverPubkeyPath == "" {
+			r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires ZT_APPROVER_PUBKEY_PATH for signed step-up receipts"))
+		}
+	}
+	if c.Audit.WitnessSock == "" || c.Audit.WitnessPubkeyPath == "" {
+		r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires ZT_AUDIT_WITNESS_SOCK and ZT_AUDIT_WITNESS_PUBKEY_PATH"))
+	}
+	if c.Identity.ReplayMode == "allow_reuse" && p.TLSClientCAPath == "" {
+		r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires ZT_TOKEN_REPLAY_MODE=single_use or ZT_TLS_CLIENT_CA_PATH for mTLS sender constraint"))
+	}
+	if c.Telemetry.TraceEndpoint != "" && !strings.HasPrefix(c.Telemetry.TraceEndpoint, "https://") {
+		r.errs = append(r.errs, errors.New("ZT_STRICT_MODE requires https:// OTLP trace endpoint"))
+	}
+}
+
+func isLoopbackURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
 // telemetry reads the standard OpenTelemetry variables (PROXY D16). OTEL_EXPORTER_OTLP_TRACES_* override the
@@ -435,6 +491,8 @@ func (r *reader) telemetry(t *Telemetry) {
 	}
 	if !strings.HasPrefix(t.TraceEndpoint, "http://") && !strings.HasPrefix(t.TraceEndpoint, "https://") {
 		r.errs = append(r.errs, errors.New("OTEL_EXPORTER_OTLP_ENDPOINT must be an http or https URL (only OTLP/HTTP is supported)"))
+	} else if strings.HasPrefix(t.TraceEndpoint, "http://") && !isLoopbackURL(t.TraceEndpoint) {
+		r.errs = append(r.errs, errors.New("OTEL_EXPORTER_OTLP_ENDPOINT must use https:// for non-loopback collectors"))
 	}
 	proto := r.str("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
 	t.TraceEncoding = r.oneOf("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", proto, "http/protobuf", "http/json")
