@@ -69,12 +69,6 @@ type fileCache[T any] struct {
 func (c *fileCache[T]) get() (T, error) {
 	fi, err := os.Stat(c.path)
 	if err != nil {
-		c.mu.RLock()
-		loaded, cached := c.loaded, c.data
-		c.mu.RUnlock()
-		if loaded {
-			return cached, nil
-		}
 		var zero T
 		return zero, err
 	}
@@ -97,9 +91,6 @@ func (c *fileCache[T]) get() (T, error) {
 	// Re-stat under lock to avoid redundant reloads and capture the exact stat of what we read.
 	fi, err = os.Stat(c.path)
 	if err != nil {
-		if c.loaded {
-			return c.data, nil
-		}
 		var zero T
 		return zero, err
 	}
@@ -113,18 +104,12 @@ func (c *fileCache[T]) get() (T, error) {
 
 	raw, err := os.ReadFile(c.path)
 	if err != nil {
-		if c.loaded {
-			return c.data, nil
-		}
 		var zero T
 		return zero, err
 	}
 
 	var parsed T
 	if err := yaml.Unmarshal(raw, &parsed); err != nil {
-		if c.loaded {
-			return c.data, nil
-		}
 		var zero T
 		return zero, fmt.Errorf("parse %s: %w", filepath.Base(c.path), err)
 	}
@@ -256,39 +241,81 @@ func (c *Catalog) ResolveResource(toolName string, args map[string]any) (resourc
 	return expandResourceTemplate(entry.Resource, args), entry.Action, true
 }
 
-// ToolMeta resolves the data classification and external-content flag for a tool call
-// by combining tools.yaml and resources.yaml (including {name} and {doc_id} templates).
-// Unknown tools or runtime-created resources (such as new storage buckets) fall back safely
-// to core.Internal and externalContent=false.
-func (c *Catalog) ToolMeta(toolName string, args map[string]any) (core.Class, bool) {
+// ResourceInfo holds resolved catalog metadata for a tool call.
+type ResourceInfo struct {
+	ResourceID      string
+	Action          string
+	Class           core.Class
+	ClassKnown      bool
+	ExternalContent bool
+}
+
+// ResolveToolMeta resolves the resource ID, action, data classification, and external-content flag
+// for a tool call by combining tools.yaml and resources.yaml (including {name} and {doc_id} templates).
+// If tools.yaml or resources.yaml cannot be read or parsed on reload, it returns an error so callers
+// fail closed. Unknown resources or malformed classifications default conservatively to core.Restricted
+// with ClassKnown=false.
+func (c *Catalog) ResolveToolMeta(toolName string, args map[string]any) (ResourceInfo, error) {
 	if c == nil || toolName == "" {
-		return core.Internal, false
+		return ResourceInfo{Class: core.Restricted}, errors.New("sandbox catalog unavailable or empty tool name")
 	}
 
-	resourceID, _, ok := c.ResolveResource(toolName, args)
-	if !ok {
-		return core.Internal, false
+	tools, err := c.tools.get()
+	if err != nil {
+		return ResourceInfo{Class: core.Restricted}, fmt.Errorf("reload tools.yaml: %w", err)
 	}
-
 	resFile, err := c.resources.get()
 	if err != nil {
-		return core.Internal, false
+		return ResourceInfo{Class: core.Restricted}, fmt.Errorf("reload resources.yaml: %w", err)
 	}
 
-	if res, exists := resFile.Resources[resourceID]; exists {
+	entry, exists := tools[toolName]
+	if !exists {
+		return ResourceInfo{Class: core.Restricted}, nil
+	}
+
+	resourceID := expandResourceTemplate(entry.Resource, args)
+	info := ResourceInfo{
+		ResourceID: resourceID,
+		Action:     entry.Action,
+		Class:      core.Restricted,
+		ClassKnown: false,
+	}
+
+	if res, ok := resFile.Resources[resourceID]; ok {
 		cls, parseErr := core.ParseClass(res.Classification)
 		if parseErr != nil {
-			cls = core.Internal
+			info.Class = core.Restricted
+			info.ClassKnown = false
+		} else {
+			info.Class = cls
+			info.ClassKnown = true
 		}
-		return cls, res.ContainsExternalContent
+		info.ExternalContent = res.ContainsExternalContent
+		return info, nil
 	}
 
 	// Egress endpoints have no entry under resources:. Web fetches return external untrusted pages.
 	if resourceID == "egress.web" {
-		return core.Public, true
+		info.Class = core.Public
+		info.ClassKnown = true
+		info.ExternalContent = true
+		return info, nil
 	}
 
-	return core.Internal, false
+	return info, nil
+}
+
+// ToolMeta resolves the data classification and external-content flag for a tool call
+// by combining tools.yaml and resources.yaml (including {name} and {doc_id} templates).
+// Unknown tools, malformed classifications, reload errors, or runtime-created resources
+// default conservatively to core.Restricted and externalContent=false.
+func (c *Catalog) ToolMeta(toolName string, args map[string]any) (core.Class, bool) {
+	info, err := c.ResolveToolMeta(toolName, args)
+	if err != nil {
+		return core.Restricted, false
+	}
+	return info.Class, info.ExternalContent
 }
 
 // expandResourceTemplate replaces {key} placeholders in tmpl with values from args.

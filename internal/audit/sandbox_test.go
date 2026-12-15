@@ -464,3 +464,308 @@ func TestSandboxFreshLogOverwritesStalePubKey(t *testing.T) {
 		t.Fatalf("expected 1 record, got %d", count)
 	}
 }
+
+func TestSandboxPersistentKeyAcrossRestartVerifies(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "sandbox.key")
+	logPath := filepath.Join(dir, "audit.jsonl")
+
+	priv1, err := LoadOrCreateSandboxKey(keyPath)
+	if err != nil {
+		t.Fatalf("LoadOrCreateSandboxKey (create): %v", err)
+	}
+	w1, err := NewSandboxWriter(logPath, priv1)
+	if err != nil {
+		t.Fatalf("NewSandboxWriter: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := w1.Write(SandboxRecord{Agent: "a", Tool: "t", Decision: "ALLOW", Reason: "first"}); err != nil {
+			t.Fatalf("Write(%d): %v", i, err)
+		}
+	}
+	if err := w1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	priv2, err := LoadOrCreateSandboxKey(keyPath)
+	if err != nil {
+		t.Fatalf("LoadOrCreateSandboxKey (load): %v", err)
+	}
+	if !priv1.Equal(priv2) {
+		t.Fatal("LoadOrCreateSandboxKey returned a different key on reload")
+	}
+	w2, err := NewSandboxWriter(logPath, priv2)
+	if err != nil {
+		t.Fatalf("NewSandboxWriter (restart): %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := w2.Write(SandboxRecord{Agent: "a", Tool: "t", Decision: "BLOCK", Reason: "second"}); err != nil {
+			t.Fatalf("restart Write(%d): %v", i, err)
+		}
+	}
+	if err := w2.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	count, err := VerifySandbox(logPath, "")
+	if err != nil {
+		t.Fatalf("VerifySandbox after persistent key restart failed: %v", err)
+	}
+	if count != 4 {
+		t.Fatalf("expected 4 records, got %d", count)
+	}
+}
+
+func TestSandboxRestartWithDifferentKeyFailsClosed(t *testing.T) {
+	t.Run("pubkey present", func(t *testing.T) {
+		logPath, _ := buildTestSandboxLog(t, 3)
+		_, otherPriv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w, err := NewSandboxWriter(logPath, otherPriv); err == nil {
+			_ = w.Close()
+			t.Fatal("expected reopen with mismatched key to fail closed")
+		} else if !strings.Contains(err.Error(), "does not match") {
+			t.Fatalf("expected key mismatch error, got: %v", err)
+		}
+	})
+
+	t.Run("pubkey missing", func(t *testing.T) {
+		logPath, _ := buildTestSandboxLog(t, 3)
+		if err := os.Remove(SandboxPubKeyPath(logPath)); err != nil {
+			t.Fatal(err)
+		}
+		_, otherPriv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w, err := NewSandboxWriter(logPath, otherPriv); err == nil {
+			_ = w.Close()
+			t.Fatal("expected reopen with mismatched key and missing .pub to fail closed")
+		} else if !strings.Contains(err.Error(), "does not match") {
+			t.Fatalf("expected key mismatch error, got: %v", err)
+		}
+		if _, err := os.Stat(SandboxPubKeyPath(logPath)); !os.IsNotExist(err) {
+			t.Fatalf("mismatched key must not rewrite .pub sidecar: stat err=%v", err)
+		}
+	})
+
+	t.Run("pubkey missing same key repairs", func(t *testing.T) {
+		logPath, priv := buildTestSandboxLog(t, 2)
+		if err := os.Remove(SandboxPubKeyPath(logPath)); err != nil {
+			t.Fatal(err)
+		}
+		w, err := NewSandboxWriter(logPath, priv)
+		if err != nil {
+			t.Fatalf("reopen with matching key and missing .pub: %v", err)
+		}
+		if _, err := w.Write(SandboxRecord{Agent: "a", Tool: "t", Decision: "ALLOW", Reason: "resumed"}); err != nil {
+			t.Fatalf("resumed Write: %v", err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		count, err := VerifySandbox(logPath, "")
+		if err != nil {
+			t.Fatalf("VerifySandbox after .pub repair failed: %v", err)
+		}
+		if count != 3 {
+			t.Fatalf("expected 3 records, got %d", count)
+		}
+	})
+}
+
+func TestSandboxCheckpointFailureDoesNotCorruptChain(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "audit.jsonl")
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := NewSandboxWriter(logPath, priv)
+	if err != nil {
+		t.Fatalf("NewSandboxWriter: %v", err)
+	}
+	defer func() { _ = w.Close() }()
+
+	for i := 0; i < 2; i++ {
+		if _, err := w.Write(SandboxRecord{Agent: "a", Tool: "t", Decision: "ALLOW", Reason: "ok"}); err != nil {
+			t.Fatalf("Write(%d): %v", i, err)
+		}
+	}
+
+	ckptPath := SandboxCheckpointPath(logPath)
+	if err := os.Remove(ckptPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(ckptPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// The record is durably appended and fsynced; only the checkpoint write fails.
+	if _, err := w.Write(SandboxRecord{Agent: "a", Tool: "t", Decision: "BLOCK", Reason: "ckpt fails"}); err == nil {
+		t.Fatal("expected Write to return checkpoint error")
+	}
+	if w.Healthy() {
+		t.Fatal("expected writer to be unhealthy after checkpoint failure")
+	}
+
+	// Restore the checkpoint path and ensure the next write advances seq
+	// instead of reusing the durably appended record's seq/prev_hash.
+	if err := os.Remove(ckptPath); err != nil {
+		t.Fatal(err)
+	}
+	got, err := w.Write(SandboxRecord{Agent: "a", Tool: "t", Decision: "ALLOW", Reason: "after recovery"})
+	if err != nil {
+		t.Fatalf("Write after checkpoint recovery failed: %v", err)
+	}
+	if got.Seq != 3 {
+		t.Fatalf("expected seq 3 after failed checkpoint, got %d", got.Seq)
+	}
+	if !w.Healthy() {
+		t.Fatal("expected writer to be healthy after successful checkpoint write")
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	count, err := VerifySandbox(logPath, "")
+	if err != nil {
+		t.Fatalf("VerifySandbox after checkpoint failure recovery failed: %v", err)
+	}
+	if count != 4 {
+		t.Fatalf("expected 4 records, got %d", count)
+	}
+}
+
+func TestSandboxRestartRepairsStaleOrMissingCheckpoint(t *testing.T) {
+	t.Run("stale checkpoint", func(t *testing.T) {
+		dir := t.TempDir()
+		logPath := filepath.Join(dir, "audit.jsonl")
+		_, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w1, err := NewSandboxWriter(logPath, priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2; i++ {
+			if _, err := w1.Write(SandboxRecord{Agent: "a", Tool: "t", Decision: "ALLOW", Reason: "ok"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		staleCkpt, err := os.ReadFile(SandboxCheckpointPath(logPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w1.Write(SandboxRecord{Agent: "a", Tool: "t", Decision: "MONITOR", Reason: "third"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w1.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(SandboxCheckpointPath(logPath), staleCkpt, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		w2, err := NewSandboxWriter(logPath, priv)
+		if err != nil {
+			t.Fatalf("reopen with stale checkpoint: %v", err)
+		}
+		if err := w2.Close(); err != nil {
+			t.Fatal(err)
+		}
+		count, err := VerifySandbox(logPath, "")
+		if err != nil {
+			t.Fatalf("VerifySandbox after stale checkpoint repair failed: %v", err)
+		}
+		if count != 3 {
+			t.Fatalf("expected 3 records, got %d", count)
+		}
+	})
+
+	t.Run("missing checkpoint", func(t *testing.T) {
+		dir := t.TempDir()
+		logPath := filepath.Join(dir, "audit.jsonl")
+		_, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w1, err := NewSandboxWriter(logPath, priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w1.Write(SandboxRecord{Agent: "a", Tool: "t", Decision: "ALLOW", Reason: "ok"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w1.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(SandboxCheckpointPath(logPath)); err != nil {
+			t.Fatal(err)
+		}
+
+		w2, err := NewSandboxWriter(logPath, priv)
+		if err != nil {
+			t.Fatalf("reopen with missing checkpoint: %v", err)
+		}
+		if err := w2.Close(); err != nil {
+			t.Fatal(err)
+		}
+		count, err := VerifySandbox(logPath, "")
+		if err != nil {
+			t.Fatalf("VerifySandbox after missing checkpoint repair failed: %v", err)
+		}
+		if count != 1 {
+			t.Fatalf("expected 1 record, got %d", count)
+		}
+	})
+}
+
+func TestLoadOrCreateSandboxKeyIdempotentAndPermissions(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "nested", "sandbox.key")
+
+	priv1, err := LoadOrCreateSandboxKey(keyPath)
+	if err != nil {
+		t.Fatalf("LoadOrCreateSandboxKey (create): %v", err)
+	}
+	if len(priv1) != ed25519.PrivateKeySize {
+		t.Fatalf("unexpected private key length %d", len(priv1))
+	}
+	info, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatalf("stat key: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected key mode 0600, got %04o", info.Mode().Perm())
+	}
+
+	priv2, err := LoadOrCreateSandboxKey(keyPath)
+	if err != nil {
+		t.Fatalf("LoadOrCreateSandboxKey (reload): %v", err)
+	}
+	if !priv1.Equal(priv2) {
+		t.Fatal("LoadOrCreateSandboxKey is not idempotent")
+	}
+
+	for _, mode := range []os.FileMode{0o644, 0o640, 0o604} {
+		if err := os.Chmod(keyPath, mode); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadOrCreateSandboxKey(keyPath); err == nil {
+			t.Fatalf("expected mode %04o to be rejected", mode)
+		} else if !strings.Contains(err.Error(), "permissions") {
+			t.Fatalf("expected permissions error for mode %04o, got: %v", mode, err)
+		}
+	}
+
+	if err := os.Chmod(keyPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreateSandboxKey(keyPath); err != nil {
+		t.Fatalf("expected mode 0600 key to load: %v", err)
+	}
+}

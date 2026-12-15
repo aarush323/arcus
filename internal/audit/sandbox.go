@@ -6,9 +6,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -109,23 +111,91 @@ func SandboxCheckpointPath(logPath string) string { return logPath + ".ckpt" }
 // SandboxWriter appends tamper-evident Sentinel Sandbox v1.1.0 JSONL records,
 // fsyncs every record, and atomically updates <logPath>.ckpt.
 type SandboxWriter struct {
-	mu       sync.Mutex
-	logPath  string
-	ckptPath string
-	pubPath  string
-	file     *os.File
-	priv     ed25519.PrivateKey
-	pub      ed25519.PublicKey
-	nextSeq  int
-	prevHash string
-	closed   bool
+	mu         sync.Mutex
+	logPath    string
+	ckptPath   string
+	pubPath    string
+	file       *os.File
+	priv       ed25519.PrivateKey
+	pub        ed25519.PublicKey
+	nextSeq    int
+	prevHash   string
+	closed     bool
+	ckptFailed bool
+}
+
+// LoadOrCreateSandboxKey loads a mode-0600 PKCS8 PEM Ed25519 private key from
+// keyPath, or generates and atomically writes a fresh one with mode 0600 if the
+// file does not exist. It fails closed if an existing key file is readable by
+// group or others.
+func LoadOrCreateSandboxKey(keyPath string) (ed25519.PrivateKey, error) {
+	if keyPath == "" {
+		return nil, errors.New("sandbox key path is required")
+	}
+	info, err := os.Stat(keyPath)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("sandbox key %s is not a regular file", keyPath)
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			return nil, fmt.Errorf("sandbox key %s has insecure permissions %04o (must be 0600)", keyPath, info.Mode().Perm())
+		}
+		raw, err := os.ReadFile(keyPath)
+		if err != nil {
+			return nil, fmt.Errorf("read sandbox key %s: %w", keyPath, err)
+		}
+		return parseSandboxPrivateKeyPEM(keyPath, raw)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("stat sandbox key %s: %w", keyPath, err)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(keyPath), 0o750); err != nil {
+		return nil, fmt.Errorf("create sandbox key dir: %w", err)
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("generate Ed25519 key: %w", err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		return nil, fmt.Errorf("marshal Ed25519 private key: %w", err)
+	}
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	if err := writeFileAtomic(keyPath, pemBytes, 0o600); err != nil {
+		return nil, fmt.Errorf("write sandbox key %s: %w", keyPath, err)
+	}
+	return priv, nil
+}
+
+func parseSandboxPrivateKeyPEM(path string, raw []byte) (ed25519.PrivateKey, error) {
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		return nil, fmt.Errorf("parse sandbox key %s: no PEM block found", path)
+	}
+	if block.Type != "PRIVATE KEY" {
+		return nil, fmt.Errorf("parse sandbox key %s: unexpected PEM type %q", path, block.Type)
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("parse sandbox key %s: %w", path, err)
+	}
+	priv, ok := parsed.(ed25519.PrivateKey)
+	if !ok {
+		return nil, fmt.Errorf("sandbox key %s is %T, want Ed25519", path, parsed)
+	}
+	if len(priv) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("invalid Ed25519 private key length %d in %s", len(priv), path)
+	}
+	return priv, nil
 }
 
 // NewSandboxWriter opens or creates a Sentinel Sandbox v1.1.0 audit log at logPath.
 // If priv is nil, a fresh Ed25519 keypair is generated. If <logPath>.pub does not
 // already exist, the Ed25519 public key is written there with mode 0644.
-// If logPath already contains records, the writer resumes from the final record's
-// seq and record_hash.
+// If logPath already contains records, the writer verifies that priv matches the
+// existing log and <logPath>.pub (failing closed on mismatch), resumes from the
+// final record's seq and record_hash, and repairs a stale <logPath>.ckpt.
 func NewSandboxWriter(logPath string, priv ed25519.PrivateKey) (*SandboxWriter, error) {
 	if logPath == "" {
 		return nil, errors.New("sandbox audit log path is required")
@@ -153,7 +223,7 @@ func NewSandboxWriter(logPath string, priv ed25519.PrivateKey) (*SandboxWriter, 
 		return nil, fmt.Errorf("open sandbox audit log %s: %w", logPath, err)
 	}
 
-	nextSeq, prevHash, err := resumeSandboxState(f)
+	state, err := resumeSandboxState(f)
 	if err != nil {
 		_ = f.Close()
 		return nil, err
@@ -161,26 +231,58 @@ func NewSandboxWriter(logPath string, priv ed25519.PrivateKey) (*SandboxWriter, 
 
 	pubPath := SandboxPubKeyPath(logPath)
 	_, statErr := os.Stat(pubPath)
-	if nextSeq == 0 || errors.Is(statErr, os.ErrNotExist) {
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		_ = f.Close()
+		return nil, fmt.Errorf("stat public key %s: %w", pubPath, statErr)
+	}
+
+	if state.last != nil {
+		// Existing records: fail closed unless priv verifies the log tail and
+		// matches the existing .pub sidecar when present.
+		if err := verifySandboxRecordSignature(pub, state.last); err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("sandbox signing key does not match existing audit log %s: %w", logPath, err)
+		}
+		if statErr == nil {
+			existingPub, err := readSandboxPublicKey(pubPath)
+			if err != nil {
+				_ = f.Close()
+				return nil, fmt.Errorf("read public key %s: %w", pubPath, err)
+			}
+			if !pub.Equal(existingPub) {
+				_ = f.Close()
+				return nil, fmt.Errorf("sandbox signing key does not match existing public key %s", pubPath)
+			}
+		}
+	}
+
+	if statErr != nil || state.last == nil {
+		// Fresh/empty log (possibly with a stale .pub) or a missing .pub for an
+		// existing log whose tail signature we just verified.
 		pubData := []byte(base64.StdEncoding.EncodeToString(pub) + "\n")
 		if err := writeFileAtomic(pubPath, pubData, 0o644); err != nil {
 			_ = f.Close()
 			return nil, fmt.Errorf("write public key %s: %w", pubPath, err)
 		}
-	} else if statErr != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("stat public key %s: %w", pubPath, statErr)
+	}
+
+	ckptPath := SandboxCheckpointPath(logPath)
+	if state.last != nil {
+		if err := reconcileSandboxCheckpoint(ckptPath, priv, pub, state.last); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
 	}
 
 	return &SandboxWriter{
 		logPath:  logPath,
-		ckptPath: SandboxCheckpointPath(logPath),
+		ckptPath: ckptPath,
 		pubPath:  pubPath,
 		file:     f,
 		priv:     priv,
 		pub:      pub,
-		nextSeq:  nextSeq,
-		prevHash: prevHash,
+		nextSeq:  state.nextSeq,
+		prevHash: state.prevHash,
 	}, nil
 }
 
@@ -233,26 +335,25 @@ func (w *SandboxWriter) Write(rec SandboxRecord) (SandboxRecord, error) {
 		return SandboxRecord{}, fmt.Errorf("fsync sandbox audit log seq=%d: %w", rec.Seq, err)
 	}
 
-	ckptSig := base64.StdEncoding.EncodeToString(
-		ed25519.Sign(w.priv, sandboxCheckpointMessage(rec.Seq, rec.RecordHash)),
-	)
-	ckpt := SandboxCheckpoint{
-		Seq:        rec.Seq,
-		RecordHash: rec.RecordHash,
-		Sig:        ckptSig,
-	}
-	ckptBytes, err := json.Marshal(ckpt)
-	if err != nil {
-		return SandboxRecord{}, fmt.Errorf("marshal sandbox checkpoint seq=%d: %w", rec.Seq, err)
-	}
-	ckptBytes = append(ckptBytes, '\n')
-	if err := writeFileAtomic(w.ckptPath, ckptBytes, 0o644); err != nil {
-		return SandboxRecord{}, fmt.Errorf("write sandbox checkpoint %s: %w", w.ckptPath, err)
-	}
-
+	// The record is now durable on disk. Advance chain state before updating the
+	// sidecar checkpoint so a checkpoint failure can never cause the next write
+	// to reuse seq/prev_hash and corrupt the hash chain.
 	w.nextSeq++
 	w.prevHash = rec.RecordHash
+
+	if err := writeSandboxCheckpoint(w.ckptPath, w.priv, rec.Seq, rec.RecordHash); err != nil {
+		w.ckptFailed = true
+		return SandboxRecord{}, err
+	}
+	w.ckptFailed = false
 	return rec, nil
+}
+
+// Healthy reports whether the most recent durable write also updated the sidecar checkpoint.
+func (w *SandboxWriter) Healthy() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return !w.ckptFailed
 }
 
 // Close closes the underlying log file.
@@ -532,9 +633,15 @@ func readSandboxPublicKey(path string) (ed25519.PublicKey, error) {
 	return ed25519.PublicKey(keyBytes), nil
 }
 
-func resumeSandboxState(f *os.File) (int, string, error) {
+type sandboxResumeState struct {
+	nextSeq  int
+	prevHash string
+	last     *SandboxRecord
+}
+
+func resumeSandboxState(f *os.File) (sandboxResumeState, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return 0, "", fmt.Errorf("seek sandbox audit log: %w", err)
+		return sandboxResumeState{}, fmt.Errorf("seek sandbox audit log: %w", err)
 	}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64<<10), sandboxMaxLineBytes)
@@ -546,17 +653,92 @@ func resumeSandboxState(f *os.File) (int, string, error) {
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return 0, "", fmt.Errorf("scan existing sandbox audit log: %w", err)
+		return sandboxResumeState{}, fmt.Errorf("scan existing sandbox audit log: %w", err)
 	}
 	if lastLine == "" {
-		return 0, SandboxGenesisHash, nil
+		return sandboxResumeState{nextSeq: 0, prevHash: SandboxGenesisHash}, nil
 	}
 	var last SandboxRecord
 	if err := json.Unmarshal([]byte(lastLine), &last); err != nil {
-		return 0, "", fmt.Errorf("parse last sandbox record: %w", err)
+		return sandboxResumeState{}, fmt.Errorf("parse last sandbox record: %w", err)
 	}
 	if last.RecordHash == "" {
-		return 0, "", errors.New("last sandbox record is missing record_hash")
+		return sandboxResumeState{}, errors.New("last sandbox record is missing record_hash")
 	}
-	return last.Seq + 1, last.RecordHash, nil
+	return sandboxResumeState{
+		nextSeq:  last.Seq + 1,
+		prevHash: last.RecordHash,
+		last:     &last,
+	}, nil
+}
+
+func verifySandboxRecordSignature(pub ed25519.PublicKey, rec *SandboxRecord) error {
+	if rec == nil || rec.RecordHash == "" {
+		return errors.New("last sandbox record is missing record_hash")
+	}
+	sigBytes, err := base64.StdEncoding.DecodeString(rec.Sig)
+	if err != nil || len(sigBytes) != ed25519.SignatureSize {
+		return errors.New("last sandbox record has a malformed Ed25519 signature")
+	}
+	if !ed25519.Verify(pub, []byte(rec.RecordHash), sigBytes) {
+		return errors.New("last sandbox record Ed25519 signature verification failed")
+	}
+	return nil
+}
+
+func writeSandboxCheckpoint(ckptPath string, priv ed25519.PrivateKey, seq int, recordHash string) error {
+	ckptSig := base64.StdEncoding.EncodeToString(
+		ed25519.Sign(priv, sandboxCheckpointMessage(seq, recordHash)),
+	)
+	ckpt := SandboxCheckpoint{
+		Seq:        seq,
+		RecordHash: recordHash,
+		Sig:        ckptSig,
+	}
+	ckptBytes, err := json.Marshal(ckpt)
+	if err != nil {
+		return fmt.Errorf("marshal sandbox checkpoint seq=%d: %w", seq, err)
+	}
+	ckptBytes = append(ckptBytes, '\n')
+	if err := writeFileAtomic(ckptPath, ckptBytes, 0o644); err != nil {
+		return fmt.Errorf("write sandbox checkpoint %s: %w", ckptPath, err)
+	}
+	return nil
+}
+
+// reconcileSandboxCheckpoint verifies the existing checkpoint against the signed
+// log tail and repairs it if it lags behind a durably appended record (for
+// example after a crash between record fdatasync and checkpoint update).
+func reconcileSandboxCheckpoint(ckptPath string, priv ed25519.PrivateKey, pub ed25519.PublicKey, last *SandboxRecord) error {
+	raw, err := os.ReadFile(ckptPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return writeSandboxCheckpoint(ckptPath, priv, last.Seq, last.RecordHash)
+	}
+	if err != nil {
+		return fmt.Errorf("read checkpoint %s: %w", ckptPath, err)
+	}
+	var ckpt SandboxCheckpoint
+	if err := json.Unmarshal(raw, &ckpt); err != nil {
+		return fmt.Errorf("parse checkpoint %s: %w", ckptPath, err)
+	}
+	ckptSigBytes, err := base64.StdEncoding.DecodeString(ckpt.Sig)
+	if err != nil || len(ckptSigBytes) != ed25519.SignatureSize {
+		return fmt.Errorf("checkpoint %s: malformed Ed25519 signature", ckptPath)
+	}
+	if !ed25519.Verify(pub, sandboxCheckpointMessage(ckpt.Seq, ckpt.RecordHash), ckptSigBytes) {
+		return fmt.Errorf("checkpoint %s: Ed25519 signature verification failed", ckptPath)
+	}
+	if ckpt.Seq > last.Seq {
+		return fmt.Errorf("truncation detected: log ends at seq %d, checkpoint expects seq %d", last.Seq, ckpt.Seq)
+	}
+	if ckpt.Seq == last.Seq {
+		if ckpt.RecordHash != last.RecordHash {
+			return fmt.Errorf("checkpoint mismatch: log head (seq=%d, hash=%s) != checkpoint (seq=%d, hash=%s)", last.Seq, last.RecordHash, ckpt.Seq, ckpt.RecordHash)
+		}
+		return nil
+	}
+	if err := writeSandboxCheckpoint(ckptPath, priv, last.Seq, last.RecordHash); err != nil {
+		return fmt.Errorf("repair stale checkpoint %s: %w", ckptPath, err)
+	}
+	return nil
 }

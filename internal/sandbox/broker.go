@@ -4,34 +4,79 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/json/jsontext"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aarush323/zscalerthon/internal/audit"
+	"github.com/aarush323/zscalerthon/internal/config"
 	"github.com/aarush323/zscalerthon/internal/core"
 	"github.com/aarush323/zscalerthon/internal/decide"
 	"github.com/aarush323/zscalerthon/internal/detect"
+	"github.com/aarush323/zscalerthon/internal/jsonrpc"
 	"github.com/aarush323/zscalerthon/internal/policy"
 	"github.com/aarush323/zscalerthon/internal/session"
 )
 
 const (
-	decisionMetaKey = "sentinel/decision"
-	reasonMetaKey   = "sentinel/reason"
-	agentMetaKey    = "sentinel/agent"
-	agentHeader     = "X-Sentinel-Agent"
-	runHeader       = "X-Sentinel-Run"
+	decisionMetaKey        = "sentinel/decision"
+	reasonMetaKey          = "sentinel/reason"
+	agentMetaKey           = "sentinel/agent"
+	agentHeader            = "X-Sentinel-Agent"
+	runHeader              = "X-Sentinel-Run"
+	maxInboundBody         = 4 << 20 // 4 MiB explicit cap on inbound MCP request bodies
+	maxUpstreamBody        = 8 << 20 // 8 MiB explicit cap on upstream MCP response bodies
+	maxAuditArgStringRunes = 128
+	maxAuditArgKeys        = 32
+	maxAuditArgItems       = 16
+	maxAuditArgDepth       = 6
+	maxAuditArgTotalBytes  = 4096
 )
+
+func noRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+func validateHTTPURL(raw, field string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fmt.Errorf("sandbox: %s is required", field)
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("sandbox: invalid %s %q: %w", field, raw, err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("sandbox: %s must use http or https scheme (got %q)", field, u.Scheme)
+	}
+	if strings.TrimSpace(u.Hostname()) == "" {
+		return fmt.Errorf("sandbox: %s must include a non-empty host", field)
+	}
+	return nil
+}
 
 // BrokerConfig configures the Sentinel Sandbox MCP proxy.
 type BrokerConfig struct {
@@ -65,7 +110,15 @@ type Broker struct {
 }
 
 // NewBroker creates a Broker. Call InitUpstream before serving requests so upstream tools are cached.
-func NewBroker(cfg BrokerConfig) *Broker {
+func NewBroker(cfg BrokerConfig) (*Broker, error) {
+	if err := validateHTTPURL(cfg.UpstreamURL, "UpstreamURL"); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(cfg.ApproverURL) != "" {
+		if err := validateHTTPURL(cfg.ApproverURL, "ApproverURL"); err != nil {
+			return nil, err
+		}
+	}
 	if cfg.CallTimeout <= 0 {
 		cfg.CallTimeout = 28 * time.Second
 	}
@@ -76,21 +129,25 @@ func NewBroker(cfg BrokerConfig) *Broker {
 	return &Broker{
 		cfg: cfg,
 		http: &http.Client{
-			Timeout: cfg.CallTimeout,
+			Timeout:       cfg.CallTimeout,
+			CheckRedirect: noRedirect,
 		},
 		apHTTP: &http.Client{
 			Timeout:       55 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			CheckRedirect: noRedirect,
 		},
 		log: log,
-	}
+	}, nil
 }
 
 // InitUpstream waits up to waitDur for SENTINEL_UPSTREAM_URL to respond, initializes an upstream MCP
 // session, and caches the tool catalogue.
 func (b *Broker) InitUpstream(ctx context.Context, waitDur time.Duration) error {
 	deadline := time.Now().Add(waitDur)
-	probeClient := &http.Client{Timeout: 2 * time.Second}
+	probeClient := &http.Client{
+		Timeout:       2 * time.Second,
+		CheckRedirect: noRedirect,
+	}
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.cfg.UpstreamURL, nil)
 		if err != nil {
@@ -99,6 +156,9 @@ func (b *Broker) InitUpstream(ctx context.Context, waitDur time.Duration) error 
 		resp, err := probeClient.Do(req)
 		if err == nil {
 			_ = resp.Body.Close()
+			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+				return fmt.Errorf("sandbox: upstream %s returned redirect %d (redirects are forbidden)", b.cfg.UpstreamURL, resp.StatusCode)
+			}
 			break
 		}
 		if time.Now().After(deadline) {
@@ -157,20 +217,43 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxInboundBody+1))
 	if err != nil {
 		http.Error(w, "read error", http.StatusBadRequest)
 		return
 	}
-	var req rpcRequest
-	if err := json.Unmarshal(body, &req); err != nil || req.Method == "" {
+	if len(body) > maxInboundBody {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	msg, err := jsonrpc.Parse(body, jsonrpc.Limits{MaxBytes: maxInboundBody, MaxDepth: 64})
+	if err != nil {
+		if errors.Is(err, jsonrpc.ErrTooLarge) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		var rpcErr *jsonrpc.Error
+		if errors.As(err, &rpcErr) {
+			writeJSON(w, http.StatusBadRequest, rpcErrorResp(nil, rpcErr.Code, rpcErr.Message))
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, rpcErrorResp(nil, -32700, "parse error"))
 		return
 	}
 	// JSON-RPC notification (no id): acknowledge with 202 Accepted.
-	if len(req.ID) == 0 || string(bytes.TrimSpace(req.ID)) == "null" {
+	if msg.Kind == jsonrpc.KindNotification {
 		w.WriteHeader(http.StatusAccepted)
 		return
+	}
+	if msg.Kind != jsonrpc.KindRequest {
+		writeJSON(w, http.StatusBadRequest, rpcErrorResp(nil, -32600, "invalid request"))
+		return
+	}
+	req := rpcRequest{
+		JSONRPC: "2.0",
+		ID:      rpcIDRaw(msg.ID),
+		Method:  msg.Method,
+		Params:  json.RawMessage(msg.Params),
 	}
 
 	switch req.Method {
@@ -230,6 +313,7 @@ func (b *Broker) handleToolsCall(w http.ResponseWriter, r *http.Request, req rpc
 	if p.Arguments == nil {
 		p.Arguments = map[string]any{}
 	}
+	redactedArgs := b.redactArgs(p.Arguments)
 
 	token := bearerToken(r.Header.Get("Authorization"))
 	claimed := strings.TrimSpace(r.Header.Get(agentHeader))
@@ -237,10 +321,13 @@ func (b *Broker) handleToolsCall(w http.ResponseWriter, r *http.Request, req rpc
 	agent, ok := b.cfg.Catalog.VerifyAgent(token, claimed)
 	if !ok {
 		reason := "unverified agent identity"
-		b.writeAudit(audit.SandboxRecord{
-			RunID: runID, Agent: "unverified", Tool: p.Name, Decision: "BLOCK", Reason: reason,
+		if err := b.writeAudit(audit.SandboxRecord{
+			RunID: runID, Agent: "unverified", Tool: p.Name, Args: redactedArgs, Decision: "BLOCK", Reason: reason,
 			Executed: boolPtr(false),
-		})
+		}); err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, rpcErrorResp(req.ID, -32603, "audit log unavailable"))
+			return
+		}
 		writeJSON(w, http.StatusOK, rpcResultResp(req.ID, callToolResult("Blocked by broker: "+reason, "BLOCK", reason, true)))
 		return
 	}
@@ -263,8 +350,22 @@ func (b *Broker) handleToolsCall(w http.ResponseWriter, r *http.Request, req rpc
 
 	toolSpec, _ := snap.Tool(p.Name)
 	agentSpec, _ := snap.Agent(agent)
-	resID, resAction, _ := b.cfg.Catalog.ResolveResource(p.Name, p.Arguments)
-	resClass, extContent := b.cfg.Catalog.ToolMeta(p.Name, p.Arguments)
+	resMeta, catErr := b.cfg.Catalog.ResolveToolMeta(p.Name, p.Arguments)
+	if catErr != nil {
+		reason := "catalog reload failed; failing closed"
+		b.log.Error("sentinel catalog lookup failed", "tool", p.Name, "err", catErr.Error())
+		if err := b.writeAudit(audit.SandboxRecord{
+			RunID: runID, Agent: agent, Tool: p.Name, Args: redactedArgs, Decision: "BLOCK", Reason: reason,
+			Classification: core.Restricted.String(), Executed: boolPtr(false),
+		}); err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, rpcErrorResp(req.ID, -32603, "audit log unavailable"))
+			return
+		}
+		writeJSON(w, http.StatusOK, rpcResultResp(req.ID, callToolResult("Blocked by broker: "+reason, "BLOCK", reason, true)))
+		return
+	}
+	resID, resAction := resMeta.ResourceID, resMeta.Action
+	resClass, extContent := resMeta.Class, resMeta.ExternalContent
 	argsRaw, _ := json.Marshal(p.Arguments)
 
 	dctx := detect.Context{
@@ -281,10 +382,13 @@ func (b *Broker) handleToolsCall(w http.ResponseWriter, r *http.Request, req rpc
 	reqDet, err := b.cfg.Detect.Request(ctx, jsontext.Value(argsRaw), dctx)
 	if err != nil {
 		reason := "request detector timeout; failing closed"
-		b.writeAudit(audit.SandboxRecord{
-			RunID: runID, Agent: agent, Tool: p.Name, Decision: "BLOCK", Reason: reason,
+		if aerr := b.writeAudit(audit.SandboxRecord{
+			RunID: runID, Agent: agent, Tool: p.Name, Args: redactedArgs, Decision: "BLOCK", Reason: reason,
 			Resource: resID, Action: resAction, Classification: resClass.String(), Executed: boolPtr(false),
-		})
+		}); aerr != nil {
+			writeJSON(w, http.StatusServiceUnavailable, rpcErrorResp(req.ID, -32603, "audit log unavailable"))
+			return
+		}
 		writeJSON(w, http.StatusOK, rpcResultResp(req.ID, callToolResult("Blocked by broker: "+reason, "BLOCK", reason, true)))
 		return
 	}
@@ -310,19 +414,27 @@ func (b *Broker) handleToolsCall(w http.ResponseWriter, r *http.Request, req rpc
 			}
 		}
 	}
+	var overrideClass *core.Class
+	if resMeta.ClassKnown {
+		cls := resClass
+		overrideClass = &cls
+	}
 	ev := snap.Evaluate(policy.EvalRequest{
 		AgentID:              agent,
 		ToolName:             p.Name,
 		Args:                 p.Arguments,
 		UntrustedContentSeen: sv.UntrustedContent,
 		DestinationExternal:  destExternal,
-		OverrideClass:        &resClass,
+		OverrideClass:        overrideClass,
 		Now:                  time.Now(),
 	})
 	var facts core.ToolFacts
 	if toolSpec != nil {
-		cls := max(ev.ResolvedClass, resClass)
-		facts = snap.ToolFactsFor(toolSpec, cls, true)
+		cls := ev.ResolvedClass
+		if resMeta.ClassKnown {
+			cls = max(cls, resClass)
+		}
+		facts = snap.ToolFactsFor(toolSpec, cls, ev.ClassExact)
 	} else {
 		facts = core.ToolFacts{Tool: p.Name, Effect: core.EffectWrite, Class: resClass}
 	}
@@ -363,7 +475,21 @@ func (b *Broker) handleToolsCall(w http.ResponseWriter, r *http.Request, req rpc
 	})
 	if reqDet.MLFailed != nil {
 		verdict.Delta.MarkUntrusted = true
-		verdict.Outcome = core.Stricter(verdict.Outcome, core.AllowWithMonitoring)
+		if ev.FailMode == policy.FailClosedBlock {
+			alreadyBlocked := verdict.Outcome == core.Block
+			verdict.Outcome = core.Block
+			if !alreadyBlocked {
+				verdict.Operator.Summary = "ML classifier unavailable on sensitive call; failing closed"
+				verdict.Agent.Reason = "The security classifier timed out on a sensitive call, so it was blocked."
+			}
+		} else {
+			verdict.Outcome = core.Stricter(verdict.Outcome, core.AllowWithMonitoring)
+		}
+	}
+	if reqDet.Truncated {
+		verdict.Outcome = core.Block
+		verdict.Operator.Summary = "request truncated past scan limits; failing closed"
+		verdict.Agent.Reason = "The request was too large to inspect completely, so it was blocked."
 	}
 
 	decision := mapOutcome(verdict.Outcome)
@@ -375,12 +501,15 @@ func (b *Broker) handleToolsCall(w http.ResponseWriter, r *http.Request, req rpc
 
 	if decision == "BLOCK" {
 		b.cfg.Sessions.Apply(scope, verdict.Delta)
-		b.writeAudit(audit.SandboxRecord{
-			RunID: runID, Agent: agent, Tool: p.Name, Decision: "BLOCK", Reason: reason,
+		if aerr := b.writeAudit(audit.SandboxRecord{
+			RunID: runID, Agent: agent, Tool: p.Name, Args: redactedArgs, Decision: "BLOCK", Reason: reason,
 			Resource: resID, Action: resAction, Classification: facts.Class.String(), Signals: sigIDs,
 			PolicyIDs: policyIDs, TrustScore: &trust, RiskScore: &risk,
 			Remediation: verdict.Operator.Remediation, Executed: boolPtr(false),
-		})
+		}); aerr != nil {
+			writeJSON(w, http.StatusServiceUnavailable, rpcErrorResp(req.ID, -32603, "audit log unavailable"))
+			return
+		}
 		writeJSON(w, http.StatusOK, rpcResultResp(req.ID, callToolResult("Blocked by broker: "+reason, "BLOCK", reason, true)))
 		return
 	}
@@ -392,12 +521,15 @@ func (b *Broker) handleToolsCall(w http.ResponseWriter, r *http.Request, req rpc
 		if !approved {
 			b.cfg.Sessions.Apply(scope, core.SessionDelta{StepUp: true, TrustBeta: b.cfg.Decide.Tables().Trust.DeniedBeta})
 			// CRITICAL (broker-contract.md): keep decision="STEP_UP" with isError=true on denial!
-			b.writeAudit(audit.SandboxRecord{
-				RunID: runID, Agent: agent, Tool: p.Name, Decision: "STEP_UP", Reason: reason,
+			if aerr := b.writeAudit(audit.SandboxRecord{
+				RunID: runID, Agent: agent, Tool: p.Name, Args: redactedArgs, Decision: "STEP_UP", Reason: reason,
 				Resource: resID, Action: resAction, Classification: facts.Class.String(), Signals: sigIDs,
 				PolicyIDs: policyIDs, TrustScore: &trust, RiskScore: &risk,
 				Remediation: verdict.Operator.Remediation, Approved: approvedPtr, Executed: boolPtr(false),
-			})
+			}); aerr != nil {
+				writeJSON(w, http.StatusServiceUnavailable, rpcErrorResp(req.ID, -32603, "audit log unavailable"))
+				return
+			}
 			writeJSON(w, http.StatusOK, rpcResultResp(req.ID, callToolResult("Blocked by broker: approval denied ("+reason+")", "STEP_UP", reason, true)))
 			return
 		}
@@ -412,11 +544,15 @@ func (b *Broker) handleToolsCall(w http.ResponseWriter, r *http.Request, req rpc
 		"_meta":     map[string]any{agentMetaKey: agent},
 	}, agent, false)
 	if err != nil {
-		errMsg := "Tool server error: " + err.Error()
-		b.writeAudit(audit.SandboxRecord{
-			RunID: runID, Agent: agent, Tool: p.Name, Decision: decision, Reason: errMsg,
-			Resource: resID, Action: resAction, Classification: facts.Class.String(), Approved: approvedPtr, Executed: boolPtr(false),
-		})
+		errMsg := "outcome_unknown: Tool server error: " + err.Error()
+		if aerr := b.writeAudit(audit.SandboxRecord{
+			RunID: runID, Agent: agent, Tool: p.Name, Args: redactedArgs, Decision: decision, Reason: errMsg,
+			Resource: resID, Action: resAction, Classification: facts.Class.String(), Signals: sigIDs,
+			PolicyIDs: policyIDs, TrustScore: &trust, RiskScore: &risk, Approved: approvedPtr, Executed: nil,
+		}); aerr != nil {
+			b.handlePostExecAuditFailure(w, req.ID, facts.Effect, runID, agent, p.Name, decision, aerr)
+			return
+		}
 		writeJSON(w, http.StatusOK, rpcResultResp(req.ID, callToolResult(errMsg, decision, errMsg, true)))
 		return
 	}
@@ -424,19 +560,36 @@ func (b *Broker) handleToolsCall(w http.ResponseWriter, r *http.Request, req rpc
 	// Stage 5: Response inspection (normalizer + HTML/TokenBreak/ANSI/Unicode-Tag + structural + potion + ONNX classifier + taint).
 	respDet, rerr := b.cfg.Detect.Response(ctx, jsontext.Value(upRaw), dctx)
 	finalRaw := upRaw
-	if rerr != nil {
+	if rerr != nil || respDet.Truncated {
 		// Tool already executed upstream: withhold output and report MONITOR (never BLOCK after execution).
 		if decision == "ALLOW" {
 			decision = "MONITOR"
 		}
+		placeholder := "[output withheld by broker: inspection failed]"
 		reason = "response inspection failed; output withheld"
-		b.cfg.Sessions.Apply(scope, core.SessionDelta{MarkUntrusted: true})
-		b.writeAudit(audit.SandboxRecord{
-			RunID: runID, Agent: agent, Tool: p.Name, Decision: decision, Reason: reason,
-			Resource: resID, Action: resAction, Classification: facts.Class.String(), Approved: approvedPtr, Executed: boolPtr(true),
-		})
+		if rerr == nil && respDet.Truncated {
+			placeholder = "[output withheld by broker: response truncated past scan limits]"
+			reason = "response truncated past scan limits; output withheld"
+			sigIDs = append(sigIDs, signalIDs(respDet.Signals)...)
+			sigIDs = append(sigIDs, "availability.scan_truncated")
+		}
+		delta := verdict.Delta
+		delta.MarkUntrusted = true
+		delta.Call = &core.RecentCall{Tool: p.Name, ArgsHash: sha256.Sum256(argsRaw), Outcome: verdict.Outcome, At: time.Now()}
+		if reqDet.TaintedBytes > 0 {
+			addSentTainted(&delta, toolSpec, facts, reqDet.TaintedBytes)
+		}
+		b.cfg.Sessions.Apply(scope, delta)
+		if aerr := b.writeAudit(audit.SandboxRecord{
+			RunID: runID, Agent: agent, Tool: p.Name, Args: redactedArgs, Decision: decision, Reason: reason,
+			Resource: resID, Action: resAction, Classification: facts.Class.String(), Signals: sigIDs,
+			PolicyIDs: policyIDs, TrustScore: &trust, RiskScore: &risk, Approved: approvedPtr, Executed: boolPtr(true),
+		}); aerr != nil {
+			b.handlePostExecAuditFailure(w, req.ID, facts.Effect, runID, agent, p.Name, decision, aerr)
+			return
+		}
 		upIsErr := upstreamIsError(upRaw)
-		writeJSON(w, http.StatusOK, rpcResultResp(req.ID, callToolResult("[output withheld by broker: inspection failed]", decision, reason, upIsErr)))
+		writeJSON(w, http.StatusOK, rpcResultResp(req.ID, callToolResult(placeholder, decision, reason, upIsErr)))
 		return
 	}
 
@@ -477,31 +630,7 @@ func (b *Broker) handleToolsCall(w http.ResponseWriter, r *http.Request, req rpc
 		return b.cfg.Detect.Purify(ctx, text, facts.SourceType, dctx, quarCut)
 	}
 	if rv.Action == core.ActionWithhold || rv.Action == core.ActionSanitize {
-		if decision == "ALLOW" {
-			decision = "MONITOR"
-			reason = "suspicious span purified from tool output"
-		}
-		// Prefer sentence-level purification so legitimate tool output survives for live LLM agents while
-		// injected instructions are stripped; fall back to full withhold only if purification cannot isolate.
-		sanVerdict := rv
-		if len(sanVerdict.QuarantinePaths) == 0 {
-			for _, l := range respDet.Leaves {
-				if l.Tripwire || l.Score >= quarCut {
-					sanVerdict.QuarantinePaths = append(sanVerdict.QuarantinePaths, l.Path)
-				}
-			}
-		}
-		sanVerdict.Action = core.ActionSanitize
-		san, serr := detect.Sanitize(jsontext.Value(upRaw), sanVerdict, respDet.SecretValues, purifyFn)
-		if serr == nil && len(san) > 0 {
-			finalRaw = json.RawMessage(san)
-		} else if rv.Action == core.ActionWithhold {
-			reason = "suspicious content withheld from tool output"
-			finalRaw, _ = json.Marshal(map[string]any{
-				"content": []map[string]any{{"type": "text", "text": "[output withheld by broker: prompt injection detected]"}},
-				"isError": false,
-			})
-		}
+		finalRaw, decision, reason = applyResponseAction(upRaw, rv, respDet, quarCut, purifyFn, decision, reason)
 	} else if rv.Outcome >= core.AllowWithMonitoring && decision == "ALLOW" {
 		decision = "MONITOR"
 		if rv.Operator.Summary != "" {
@@ -509,25 +638,23 @@ func (b *Broker) handleToolsCall(w http.ResponseWriter, r *http.Request, req rpc
 		}
 	}
 
-	// Merge session deltas (request + response) and record call + tainted egress bytes.
+	// Merge session deltas (request + response) and record call + tainted egress bytes by sink class.
 	delta := mergeDelta(verdict.Delta, rv.Delta)
 	delta.Call = &core.RecentCall{Tool: p.Name, ArgsHash: sha256.Sum256(argsRaw), Outcome: verdict.Outcome, At: time.Now()}
 	if reqDet.TaintedBytes > 0 {
-		if delta.SentTainted == nil {
-			delta.SentTainted = map[string]int{}
-		}
-		for _, dest := range reqDet.Destinations.Names() {
-			delta.SentTainted[dest] += reqDet.TaintedBytes
-		}
+		addSentTainted(&delta, toolSpec, facts, reqDet.TaintedBytes)
 	}
 	b.cfg.Sessions.Apply(scope, delta)
 
-	b.writeAudit(audit.SandboxRecord{
-		RunID: runID, Agent: agent, Tool: p.Name, Decision: decision, Reason: reason,
+	if aerr := b.writeAudit(audit.SandboxRecord{
+		RunID: runID, Agent: agent, Tool: p.Name, Args: redactedArgs, Decision: decision, Reason: reason,
 		Resource: resID, Action: resAction, Classification: facts.Class.String(), Signals: sigIDs,
 		PolicyIDs: policyIDs, TrustScore: &trust, RiskScore: &risk,
 		Remediation: verdict.Operator.Remediation, Approved: approvedPtr, Executed: boolPtr(true),
-	})
+	}); aerr != nil {
+		b.handlePostExecAuditFailure(w, req.ID, facts.Effect, runID, agent, p.Name, decision, aerr)
+		return
+	}
 
 	// Attach _meta["sentinel/decision"] and _meta["sentinel/reason"] to the upstream CallToolResult.
 	out := attachDecisionMeta(finalRaw, decision, reason)
@@ -557,6 +684,10 @@ func (b *Broker) requestApproval(ctx context.Context, agent, tool string, args m
 		return false
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		b.log.Warn("approver redirect rejected", "status", resp.StatusCode)
+		return false
+	}
 	if resp.StatusCode != http.StatusOK {
 		return false
 	}
@@ -630,6 +761,9 @@ func (b *Broker) upstreamRPC(ctx context.Context, method string, params any, age
 		b.upSession = sid
 		b.upMu.Unlock()
 	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return nil, fmt.Errorf("upstream redirect %d rejected", resp.StatusCode)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return nil, fmt.Errorf("upstream status %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
@@ -639,25 +773,30 @@ func (b *Broker) upstreamRPC(ctx context.Context, method string, params any, age
 	if strings.Contains(ct, "text/event-stream") {
 		raw, err = readSSEResult(resp.Body)
 	} else {
-		raw, err = io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		raw, err = io.ReadAll(io.LimitReader(resp.Body, maxUpstreamBody+1))
+		if err == nil && len(raw) > maxUpstreamBody {
+			return nil, fmt.Errorf("upstream response exceeds %d bytes", maxUpstreamBody)
+		}
 	}
 	if err != nil {
 		return nil, err
 	}
-	var env struct {
-		Result json.RawMessage `json:"result"`
-		Error  *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
+	msg, err := jsonrpc.Parse(raw, jsonrpc.Limits{MaxBytes: maxUpstreamBody, MaxDepth: 64})
+	if err != nil {
+		return nil, fmt.Errorf("upstream invalid json-rpc response: %w", err)
 	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, fmt.Errorf("upstream decode: %w", err)
+	wantID := jsonrpc.IntID(id)
+	if msg.ID != wantID {
+		return nil, fmt.Errorf("upstream response id mismatch: got %s, want %s", msg.ID, wantID)
 	}
-	if env.Error != nil {
-		return nil, fmt.Errorf("upstream rpc %d: %s", env.Error.Code, env.Error.Message)
+	switch msg.Kind {
+	case jsonrpc.KindError:
+		return nil, fmt.Errorf("upstream rpc %d: %s", msg.Error.Code, msg.Error.Message)
+	case jsonrpc.KindResult:
+		return json.RawMessage(msg.Result), nil
+	default:
+		return nil, fmt.Errorf("upstream response missing result or error (kind=%d)", msg.Kind)
 	}
-	return env.Result, nil
 }
 
 func (b *Broker) upstreamNotify(ctx context.Context, method string, params any) error {
@@ -686,6 +825,9 @@ func (b *Broker) upstreamNotify(ctx context.Context, method string, params any) 
 		return err
 	}
 	_ = resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return fmt.Errorf("upstream redirect %d rejected", resp.StatusCode)
+	}
 	return nil
 }
 
@@ -803,13 +945,354 @@ func (b *Broker) toolNames() map[string]bool {
 	return out
 }
 
-func (b *Broker) writeAudit(rec audit.SandboxRecord) {
+func (b *Broker) writeAudit(rec audit.SandboxRecord) error {
 	if b.cfg.Audit == nil {
-		return
+		return nil
 	}
 	if _, err := b.cfg.Audit.Write(rec); err != nil {
 		b.log.Error("sandbox audit write failed", "err", err.Error())
+		return err
 	}
+	return nil
+}
+
+func (b *Broker) handlePostExecAuditFailure(w http.ResponseWriter, reqID json.RawMessage, effect core.Effect, runID, agent, tool, decision string, err error) {
+	if effect == core.EffectRead {
+		writeJSON(w, http.StatusServiceUnavailable, rpcErrorResp(reqID, -32603, "audit log unavailable"))
+		return
+	}
+	b.log.Error("post-execution audit write failed; tool executed upstream without durable audit record",
+		"run_id", runID, "agent", agent, "tool", tool, "decision", decision, "err", err.Error())
+	writeJSON(w, http.StatusServiceUnavailable, rpcErrorResp(reqID, -32603, "audit log unavailable: tool action may have executed upstream but audit persistence failed"))
+}
+
+func addSentTainted(delta *core.SessionDelta, toolSpec *policy.ToolSpec, facts core.ToolFacts, taintedBytes int) {
+	if delta.SentTainted == nil {
+		delta.SentTainted = map[string]int{}
+	}
+	sinkClass := ""
+	if toolSpec != nil && toolSpec.SinkClass != "" {
+		sinkClass = toolSpec.SinkClass
+	} else if facts.SinkClass != "" {
+		sinkClass = facts.SinkClass
+	} else {
+		sinkClass = "external"
+	}
+	delta.SentTainted[sinkClass] += taintedBytes
+}
+
+func (b *Broker) redactArgs(args map[string]any) map[string]any {
+	if len(args) == 0 {
+		return nil
+	}
+	var redact func(path, text string) string
+	if b.cfg.Detect != nil {
+		redact = b.cfg.Detect.RedactKeyed
+	}
+	budget := maxAuditArgTotalBytes
+	return redactMap(args, "$", 0, &budget, redact)
+}
+
+func redactMap(m map[string]any, path string, depth int, budget *int, redact func(path, text string) string) map[string]any {
+	if len(m) == 0 {
+		return nil
+	}
+	if depth >= maxAuditArgDepth {
+		return map[string]any{"_truncated": "depth"}
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make(map[string]any, min(len(keys), maxAuditArgKeys))
+	for i, k := range keys {
+		if i >= maxAuditArgKeys {
+			out["_truncated"] = true
+			break
+		}
+		childPath := path + "." + k
+		out[k] = redactValue(m[k], childPath, depth+1, budget, redact)
+	}
+	return out
+}
+
+func redactValue(v any, path string, depth int, budget *int, redact func(path, text string) string) any {
+	switch tv := v.(type) {
+	case string:
+		s := tv
+		if redact != nil {
+			s = redact(path, s)
+		}
+		s = truncateAuditRunes(strings.ToValidUTF8(s, "\uFFFD"), maxAuditArgStringRunes)
+		return consumeAuditBudget(s, budget)
+	case map[string]any:
+		return redactMap(tv, path, depth, budget, redact)
+	case []any:
+		if depth >= maxAuditArgDepth {
+			return "[truncated:depth]"
+		}
+		limit := min(len(tv), maxAuditArgItems)
+		out := make([]any, 0, limit+1)
+		for i := range limit {
+			out = append(out, redactValue(tv[i], fmt.Sprintf("%s[%d]", path, i), depth+1, budget, redact))
+		}
+		if len(tv) > maxAuditArgItems {
+			out = append(out, "[truncated]")
+		}
+		return out
+	case float64:
+		s := strconv.FormatFloat(tv, 'f', -1, 64)
+		if redact != nil {
+			if masked := redact(path, s); masked != s {
+				return consumeAuditBudget(truncateAuditRunes(masked, maxAuditArgStringRunes), budget)
+			}
+		}
+		return tv
+	case json.Number:
+		s := tv.String()
+		if redact != nil {
+			if masked := redact(path, s); masked != s {
+				return consumeAuditBudget(truncateAuditRunes(masked, maxAuditArgStringRunes), budget)
+			}
+		}
+		return tv
+	case bool, nil:
+		return tv
+	default:
+		s := fmt.Sprint(tv)
+		if redact != nil {
+			s = redact(path, s)
+		}
+		s = truncateAuditRunes(strings.ToValidUTF8(s, "\uFFFD"), maxAuditArgStringRunes)
+		return consumeAuditBudget(s, budget)
+	}
+}
+
+func consumeAuditBudget(s string, budget *int) string {
+	if *budget <= 0 {
+		return "[truncated]"
+	}
+	if len(s) > *budget {
+		s = truncateAuditBytes(s, *budget) + "…"
+		*budget = 0
+		return s
+	}
+	*budget -= len(s)
+	return s
+}
+
+func truncateAuditRunes(s string, maxRunes int) string {
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	n := 0
+	for pos := range s {
+		if n == maxRunes {
+			return s[:pos] + "…"
+		}
+		n++
+	}
+	return s
+}
+
+func truncateAuditBytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	lastValid := 0
+	for pos := range s {
+		if pos > maxBytes {
+			break
+		}
+		lastValid = pos
+	}
+	return s[:lastValid]
+}
+
+func withheldInjectionPlaceholder() json.RawMessage {
+	raw, _ := json.Marshal(map[string]any{
+		"content": []map[string]any{{"type": "text", "text": "[output withheld by broker: prompt injection detected]"}},
+		"isError": false,
+	})
+	return raw
+}
+
+func applyResponseAction(
+	upRaw json.RawMessage,
+	rv core.Verdict,
+	respDet detect.ResponseResult,
+	quarCut float64,
+	purifyFn func(string, string) (string, bool),
+	decision, reason string,
+) (json.RawMessage, string, string) {
+	if decision == "ALLOW" {
+		decision = "MONITOR"
+		reason = "suspicious span purified from tool output"
+	}
+	// Prefer sentence-level purification so legitimate tool output survives for live LLM agents while
+	// injected instructions are stripped; fall back to full withhold whenever purification cannot isolate
+	// or would leave a withheld payload unchanged.
+	sanVerdict := rv
+	if len(sanVerdict.QuarantinePaths) == 0 {
+		for _, l := range respDet.Leaves {
+			if l.Tripwire || l.Score >= quarCut {
+				sanVerdict.QuarantinePaths = append(sanVerdict.QuarantinePaths, l.Path)
+			}
+		}
+	}
+	sanVerdict.Action = core.ActionSanitize
+	var san jsontext.Value
+	var serr error
+	if len(sanVerdict.QuarantinePaths) > 0 || len(respDet.SecretValues) > 0 {
+		san, serr = detect.Sanitize(jsontext.Value(upRaw), sanVerdict, respDet.SecretValues, purifyFn)
+	}
+	if rv.Action == core.ActionWithhold &&
+		(len(sanVerdict.QuarantinePaths) == 0 || serr != nil || len(san) == 0 || jsonEqual(san, upRaw)) {
+		return withheldInjectionPlaceholder(), decision, "suspicious content withheld from tool output"
+	}
+	if serr == nil && len(san) > 0 {
+		return json.RawMessage(san), decision, reason
+	}
+	if rv.Action == core.ActionWithhold || rv.Action == core.ActionSanitize {
+		return withheldInjectionPlaceholder(), decision, "suspicious content withheld from tool output"
+	}
+	return upRaw, decision, reason
+}
+
+func jsonEqual(a, b []byte) bool {
+	if bytes.Equal(bytes.TrimSpace(a), bytes.TrimSpace(b)) {
+		return true
+	}
+	var ca, cb bytes.Buffer
+	if json.Compact(&ca, a) == nil && json.Compact(&cb, b) == nil {
+		return bytes.Equal(ca.Bytes(), cb.Bytes())
+	}
+	return false
+}
+
+func rpcIDRaw(id jsonrpc.ID) json.RawMessage {
+	if id.IsNumber() {
+		return json.RawMessage(strings.TrimPrefix(id.String(), "n:"))
+	}
+	b, _ := json.Marshal(strings.TrimPrefix(id.String(), "s:"))
+	return json.RawMessage(b)
+}
+
+// LoadOrCreateAuditKey loads a persistent Ed25519 private key from keyPath (supporting PKCS8 PEM or raw
+// 64-byte base64) after validating file permissions via config.CheckKeyModes, or generates and atomically
+// writes a new PKCS8 PEM key with mode 0600 if keyPath does not yet exist.
+func LoadOrCreateAuditKey(keyPath string) (ed25519.PrivateKey, error) {
+	keyPath = strings.TrimSpace(keyPath)
+	if keyPath == "" {
+		return nil, errors.New("sandbox audit key path is empty")
+	}
+	_, err := os.Stat(keyPath)
+	if err == nil {
+		if err := config.CheckKeyModes([]config.KeyFile{{
+			Setting: "SENTINEL_AUDIT_KEY_PATH",
+			Path:    keyPath,
+			Secret:  true,
+		}}); err != nil {
+			return nil, err
+		}
+		raw, err := os.ReadFile(keyPath) // #nosec G304 -- operator-configured audit signing key path
+		if err != nil {
+			return nil, fmt.Errorf("read sentinel audit key %s: %w", keyPath, err)
+		}
+		return parseEd25519PrivateKey(raw)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("stat sentinel audit key %s: %w", keyPath, err)
+	}
+
+	dir := filepath.Dir(keyPath)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return nil, fmt.Errorf("create sentinel audit key dir: %w", err)
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("generate sentinel audit key: %w", err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		return nil, fmt.Errorf("marshal sentinel audit key: %w", err)
+	}
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+
+	tmp, err := os.CreateTemp(dir, ".sentinel-audit-key-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp sentinel audit key: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return nil, fmt.Errorf("chmod sentinel audit key: %w", err)
+	}
+	if _, err := tmp.Write(pemBytes); err != nil {
+		_ = tmp.Close()
+		return nil, fmt.Errorf("write sentinel audit key: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return nil, fmt.Errorf("sync sentinel audit key: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, fmt.Errorf("close sentinel audit key: %w", err)
+	}
+	if err := os.Rename(tmpName, keyPath); err != nil {
+		return nil, fmt.Errorf("install sentinel audit key %s: %w", keyPath, err)
+	}
+	cleanup = false
+	return priv, nil
+}
+
+func parseEd25519PrivateKey(raw []byte) (ed25519.PrivateKey, error) {
+	if blk, _ := pem.Decode(raw); blk != nil {
+		parsed, err := x509.ParsePKCS8PrivateKey(blk.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("parse PKCS8 sentinel audit key: %w", err)
+		}
+		priv, ok := parsed.(ed25519.PrivateKey)
+		if !ok {
+			return nil, fmt.Errorf("sentinel audit key is %T, want ed25519.PrivateKey", parsed)
+		}
+		return priv, nil
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed != "" {
+		decoded, err := base64.StdEncoding.DecodeString(trimmed)
+		if err == nil && len(decoded) == ed25519.PrivateKeySize {
+			return ed25519.PrivateKey(decoded), nil
+		}
+	}
+	return nil, errors.New("parse sentinel audit key: expected PKCS8 PEM or 64-byte base64 Ed25519 private key")
+}
+
+// VerifyPolicySHA256 verifies that the file at policyPath matches the expected hex SHA-256 digest
+// (accepting an optional "sha256:" prefix).
+func VerifyPolicySHA256(policyPath, expected string) error {
+	want := strings.ToLower(strings.TrimSpace(expected))
+	want = strings.TrimPrefix(want, "sha256:")
+	wantBytes, err := hex.DecodeString(want)
+	if err != nil || len(wantBytes) != sha256.Size {
+		return fmt.Errorf("invalid SENTINEL_POLICY_SHA256 %q: must be 64 hex characters", expected)
+	}
+	raw, err := os.ReadFile(policyPath) // #nosec G304 -- operator-configured policy path
+	if err != nil {
+		return fmt.Errorf("read sentinel policy %s: %w", policyPath, err)
+	}
+	sum := sha256.Sum256(raw)
+	if subtle.ConstantTimeCompare(sum[:], wantBytes) != 1 {
+		return fmt.Errorf("sentinel policy %s SHA-256 mismatch: got %x, want %s", policyPath, sum, want)
+	}
+	return nil
 }
 
 type rpcRequest struct {

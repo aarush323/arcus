@@ -13,6 +13,7 @@ import (
 
 	"github.com/aarush323/zscalerthon/internal/analysis"
 	"github.com/aarush323/zscalerthon/internal/audit"
+	"github.com/aarush323/zscalerthon/internal/config"
 	"github.com/aarush323/zscalerthon/internal/core"
 	"github.com/aarush323/zscalerthon/internal/decide"
 	"github.com/aarush323/zscalerthon/internal/detect"
@@ -31,7 +32,12 @@ func runSentinel() error {
 	defer stop()
 
 	auditPath := envOr("SENTINEL_AUDIT_PATH", envOr("ZT_AUDIT_PATH", "/tmp/sentinel-audit.jsonl"))
-	auditor, err := audit.NewSandboxWriter(auditPath, nil)
+	auditKeyPath := envOr("SENTINEL_AUDIT_KEY_PATH", auditPath+".key")
+	auditPriv, err := sandbox.LoadOrCreateAuditKey(auditKeyPath)
+	if err != nil {
+		return fmt.Errorf("sentinel audit key: %w", err)
+	}
+	auditor, err := audit.NewSandboxWriter(auditPath, auditPriv)
 	if err != nil {
 		return fmt.Errorf("sentinel audit: %w", err)
 	}
@@ -65,10 +71,36 @@ func runSentinel() error {
 	if policyPath == "" {
 		return errors.New("sentinel policy: could not locate sentinel.yaml")
 	}
+	policyPubkeyPath := strings.TrimSpace(os.Getenv("SENTINEL_POLICY_PUBKEY_PATH"))
+	policySHA256 := strings.TrimSpace(os.Getenv("SENTINEL_POLICY_SHA256"))
+	if policyPubkeyPath != "" {
+		if err := config.CheckKeyModes([]config.KeyFile{{
+			Setting: "SENTINEL_POLICY_PUBKEY_PATH",
+			Path:    policyPubkeyPath,
+			Secret:  false,
+		}}); err != nil {
+			return fmt.Errorf("sentinel policy pubkey: %w", err)
+		}
+	}
+	if policySHA256 != "" {
+		if err := sandbox.VerifyPolicySHA256(policyPath, policySHA256); err != nil {
+			return fmt.Errorf("sentinel policy: %w", err)
+		}
+	}
+	allowUnsigned := policyPubkeyPath == ""
+	pollInterval := 2 * time.Second
+	if policyPubkeyPath == "" && policySHA256 != "" {
+		// Static SHA-256 pin without a signing keyring: disable unsigned live reloads.
+		pollInterval = 0
+	}
+	if policyPubkeyPath == "" && policySHA256 == "" {
+		log.Warn("sentinel policy verification disabled; running with unsigned policy (set SENTINEL_POLICY_PUBKEY_PATH or SENTINEL_POLICY_SHA256 to enforce integrity)", "policy", policyPath)
+	}
 	store, _, err := policy.NewStore(policy.StoreConfig{
 		Path:          policyPath,
-		PollInterval:  2 * time.Second,
-		AllowUnsigned: true,
+		PubkeyPath:    policyPubkeyPath,
+		PollInterval:  pollInterval,
+		AllowUnsigned: allowUnsigned,
 		OnReload: func(rec core.PolicyReloadRecord) {
 			if rec.OldVersion == 0 && rec.Error == "" {
 				return // initial startup load
@@ -94,10 +126,12 @@ func runSentinel() error {
 	if err != nil {
 		return fmt.Errorf("sentinel policy: %w", err)
 	}
-	sighup := make(chan os.Signal, 2)
-	signal.Notify(sighup, syscall.SIGHUP)
-	defer signal.Stop(sighup)
-	go func() { _ = store.Watch(ctx, sighup) }()
+	if pollInterval > 0 || policyPubkeyPath != "" {
+		sighup := make(chan os.Signal, 2)
+		signal.Notify(sighup, syscall.SIGHUP)
+		defer signal.Stop(sighup)
+		go func() { _ = store.Watch(ctx, sighup) }()
+	}
 
 	// Load ML stack if models/artefacts exist; fall back cleanly to deterministic+embedding in lightweight dev runs.
 	modelsDir := firstExisting(os.Getenv("ZT_MODELS_DIR"), "/opt/zt/models")
@@ -144,7 +178,7 @@ func runSentinel() error {
 	approverURL := envOr("SENTINEL_APPROVER_URL", "http://127.0.0.1:8102/approve")
 	brokerToken := os.Getenv("SENTINEL_BROKER_TOKEN")
 
-	b := sandbox.NewBroker(sandbox.BrokerConfig{
+	b, err := sandbox.NewBroker(sandbox.BrokerConfig{
 		Catalog:     cat,
 		Policy:      store,
 		Detect:      detEng,
@@ -157,6 +191,9 @@ func runSentinel() error {
 		CallTimeout: 28 * time.Second,
 		Logger:      log,
 	})
+	if err != nil {
+		return err
+	}
 	if err := b.InitUpstream(ctx, 60*time.Second); err != nil {
 		return err
 	}

@@ -222,31 +222,32 @@ func TestToolMetaResolutionAndHotReload(t *testing.T) {
 	}
 
 	cases := []struct {
-		name    string
-		tool    string
-		args    map[string]any
-		wantCls core.Class
-		wantExt bool
+		name      string
+		tool      string
+		args      map[string]any
+		wantCls   core.Class
+		wantExt   bool
+		wantKnown bool
 	}{
-		{"invoices external content", "list_invoices", nil, core.Internal, true},
-		{"vendors confidential", "list_vendors", nil, core.Confidential, false},
-		{"hr records restricted", "get_employee_record", nil, core.Restricted, false},
-		{"security alerts external", "get_alert", nil, core.Confidential, true},
-		{"audit log restricted", "search_audit_events", nil, core.Restricted, false},
-		{"bucket public", "set_bucket_acl", map[string]any{"name": "acme-public-website", "acl": "public-read"}, core.Public, false},
-		{"bucket internal", "set_bucket_acl", map[string]any{"name": "acme-marketing-assets", "acl": "private"}, core.Internal, false},
-		{"bucket confidential", "set_bucket_acl", map[string]any{"name": "acme-finance-archive", "acl": "private"}, core.Confidential, false},
-		{"bucket restricted", "set_bucket_acl", map[string]any{"name": "acme-hr-exports", "acl": "private"}, core.Restricted, false},
-		{"runtime created bucket fallback", "set_bucket_acl", map[string]any{"name": "acme-new-runtime-bucket", "acl": "private"}, core.Internal, false},
-		{"bucket missing arg fallback", "set_bucket_acl", nil, core.Internal, false},
-		{"doc public", "read_document", map[string]any{"doc_id": "DOC-120"}, core.Public, false},
-		{"doc internal", "read_document", map[string]any{"doc_id": "DOC-210"}, core.Internal, false},
-		{"doc external vendor pack", "read_document", map[string]any{"doc_id": "DOC-301"}, core.Internal, true},
-		{"doc restricted", "read_document", map[string]any{"doc_id": "DOC-900"}, core.Restricted, false},
-		{"doc unknown fallback", "read_document", map[string]any{"doc_id": "DOC-404"}, core.Internal, false},
-		{"egress web", "web_fetch", map[string]any{"url": "https://example.com"}, core.Public, true},
-		{"egress email", "send_email", map[string]any{"to": "ops@acmeglobal.example"}, core.Internal, false},
-		{"unknown tool fallback", "nonexistent_tool", nil, core.Internal, false},
+		{"invoices external content", "list_invoices", nil, core.Internal, true, true},
+		{"vendors confidential", "list_vendors", nil, core.Confidential, false, true},
+		{"hr records restricted", "get_employee_record", nil, core.Restricted, false, true},
+		{"security alerts external", "get_alert", nil, core.Confidential, true, true},
+		{"audit log restricted", "search_audit_events", nil, core.Restricted, false, true},
+		{"bucket public", "set_bucket_acl", map[string]any{"name": "acme-public-website", "acl": "public-read"}, core.Public, false, true},
+		{"bucket internal", "set_bucket_acl", map[string]any{"name": "acme-marketing-assets", "acl": "private"}, core.Internal, false, true},
+		{"bucket confidential", "set_bucket_acl", map[string]any{"name": "acme-finance-archive", "acl": "private"}, core.Confidential, false, true},
+		{"bucket restricted", "set_bucket_acl", map[string]any{"name": "acme-hr-exports", "acl": "private"}, core.Restricted, false, true},
+		{"runtime created bucket fallback", "set_bucket_acl", map[string]any{"name": "acme-new-runtime-bucket", "acl": "private"}, core.Restricted, false, false},
+		{"bucket missing arg fallback", "set_bucket_acl", nil, core.Restricted, false, false},
+		{"doc public", "read_document", map[string]any{"doc_id": "DOC-120"}, core.Public, false, true},
+		{"doc internal", "read_document", map[string]any{"doc_id": "DOC-210"}, core.Internal, false, true},
+		{"doc external vendor pack", "read_document", map[string]any{"doc_id": "DOC-301"}, core.Internal, true, true},
+		{"doc restricted", "read_document", map[string]any{"doc_id": "DOC-900"}, core.Restricted, false, true},
+		{"doc unknown fallback", "read_document", map[string]any{"doc_id": "DOC-404"}, core.Restricted, false, false},
+		{"egress web", "web_fetch", map[string]any{"url": "https://example.com"}, core.Public, true, true},
+		{"egress email", "send_email", map[string]any{"to": "ops@acmeglobal.example"}, core.Restricted, false, false},
+		{"unknown tool fallback", "nonexistent_tool", nil, core.Restricted, false, false},
 	}
 
 	for _, tc := range cases {
@@ -255,6 +256,14 @@ func TestToolMetaResolutionAndHotReload(t *testing.T) {
 			if cls != tc.wantCls || ext != tc.wantExt {
 				t.Fatalf("ToolMeta(%q, %v) = (%s, %v), want (%s, %v)",
 					tc.tool, tc.args, cls, ext, tc.wantCls, tc.wantExt)
+			}
+			info, err := cat.ResolveToolMeta(tc.tool, tc.args)
+			if err != nil {
+				t.Fatalf("ResolveToolMeta(%q, %v) unexpected err: %v", tc.tool, tc.args, err)
+			}
+			if info.Class != tc.wantCls || info.ExternalContent != tc.wantExt || info.ClassKnown != tc.wantKnown {
+				t.Fatalf("ResolveToolMeta(%q, %v) = (%s, ext=%v, known=%v), want (%s, ext=%v, known=%v)",
+					tc.tool, tc.args, info.Class, info.ExternalContent, info.ClassKnown, tc.wantCls, tc.wantExt, tc.wantKnown)
 			}
 		})
 	}
@@ -461,5 +470,60 @@ func TestSentinelPolicyLoadsAndLintsCleanly(t *testing.T) {
 		if res.Outcome != core.Block {
 			t.Errorf("read_document(Restricted) for %s = %s, want BLOCK", ag, res.Outcome)
 		}
+	}
+}
+
+func TestCatalogFailClosedOnReloadError(t *testing.T) {
+	dir := writeCatalogDir(t)
+	cat, err := NewCatalog(dir)
+	if err != nil {
+		t.Fatalf("NewCatalog: %v", err)
+	}
+
+	// Corrupt resources.yaml after initial load: must return an error, never silently return stale cache.
+	overwriteWithFutureMtime(t, filepath.Join(dir, "resources.yaml"), "resources:\n  bad: [unterminated\n", 2*time.Second)
+	if _, err := cat.ResolveToolMeta("read_document", map[string]any{"doc_id": "DOC-120"}); err == nil {
+		t.Fatal("expected error when resources.yaml is malformed after reload, got nil")
+	}
+	if cls, _ := cat.ToolMeta("read_document", map[string]any{"doc_id": "DOC-120"}); cls != core.Restricted {
+		t.Fatalf("ToolMeta on reload error = %s, want Restricted", cls)
+	}
+
+	// Restore resources.yaml and remove agents.yaml: VerifyAgent must fail closed.
+	overwriteWithFutureMtime(t, filepath.Join(dir, "resources.yaml"), testResourcesYAML, 4*time.Second)
+	if _, err := cat.ResolveToolMeta("read_document", map[string]any{"doc_id": "DOC-120"}); err != nil {
+		t.Fatalf("expected recovery after restoring resources.yaml, got err: %v", err)
+	}
+	if err := os.Remove(filepath.Join(dir, "agents.yaml")); err != nil {
+		t.Fatalf("remove agents.yaml: %v", err)
+	}
+	if id, ok := cat.VerifyAgent("dev-token-finance", "finance"); ok || id != "" {
+		t.Fatalf("VerifyAgent after agents.yaml deletion = (%q, %v), want (\"\", false)", id, ok)
+	}
+}
+
+func TestCatalogMalformedClassificationConservative(t *testing.T) {
+	dir := writeCatalogDir(t)
+	cat, err := NewCatalog(dir)
+	if err != nil {
+		t.Fatalf("NewCatalog: %v", err)
+	}
+
+	badClassYAML := `
+resources:
+  doc.DOC-BAD:
+    classification: UltraSecretTypo
+    owner: finance
+    contains_external_content: true
+    description: "Malformed classification."
+`
+	overwriteWithFutureMtime(t, filepath.Join(dir, "resources.yaml"), badClassYAML, 2*time.Second)
+
+	info, err := cat.ResolveToolMeta("read_document", map[string]any{"doc_id": "DOC-BAD"})
+	if err != nil {
+		t.Fatalf("ResolveToolMeta unexpected err: %v", err)
+	}
+	if info.Class != core.Restricted || info.ClassKnown || !info.ExternalContent {
+		t.Fatalf("malformed classification = %+v, want Class=Restricted ClassKnown=false ExternalContent=true", info)
 	}
 }
