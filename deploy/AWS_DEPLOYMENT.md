@@ -146,6 +146,16 @@ ssh -i ~/.ssh/arcus-demo.pem ubuntu@15.134.76.101 '
 '
 ```
 
+### Zero-Trust CI/CD Auto-Deploy (GitHub OIDC + AWS SSM + Owner Approval)
+`.github/workflows/ci.yml` includes a `deploy-vm` job (`needs: [go, policy, lint, docker]`) gated by GitHub Environment **`aws-production`** — zero SSH keys, zero static AWS credentials, and port `22` stays closed to GitHub runners:
+- **EC2 Instance Profile:** `arcus-ec2-ssm-profile` (`arcus-ec2-ssm-role` + `AmazonSSMManagedInstanceCore`) attached to `i-056565e2d23fc024a`.
+- **GitHub OIDC Role:** `arn:aws:iam::935071557571:role/arcus-github-ssm-deploy-role` — trust policy strictly requires `token.actions.githubusercontent.com:sub == repo:aarush323/arcus:environment:aws-production` and inline policy `ArcusSSMDeployOnly` restricts `ssm:SendCommand` to `i-056565e2d23fc024a` in `ap-southeast-2`.
+- **One-time repo admin setup (`aarush323`):**
+  1. Open **Settings → Environments → New environment** → name it **`aws-production`**.
+  2. Enable **Required reviewers** and add **`prathameshk421`** (so every `main` deploy waits for explicit owner approval).
+  3. Add Environment secret **`AWS_DEPLOY_ROLE_ARN`** = `arn:aws:iam::935071557571:role/arcus-github-ssm-deploy-role`.
+- **Stopped-VM safe:** If `i-056565e2d23fc024a` is stopped overnight to save credits, `deploy-vm` exits cleanly without failing CI.
+
 ### Full Post-Hackathon Cleanup ($0 Ongoing Cost)
 ```bash
 # 1. Terminate EC2 instance (root EBS volume deletes automatically)
@@ -158,4 +168,13 @@ aws ec2 release-address --allocation-id eipalloc-0e21435a84ff32497 --region ap-s
 # 3. Delete Security Group & Key Pair
 aws ec2 delete-security-group --group-id sg-0efa7edb25f5ee88d --region ap-southeast-2 --profile prathameshk421
 aws ec2 delete-key-pair --key-name arcus-demo-ap-southeast-2 --region ap-southeast-2 --profile prathameshk421
+
+# 4. Delete CI/CD IAM roles, instance profile, and GitHub OIDC provider
+aws iam remove-role-from-instance-profile --instance-profile-name arcus-ec2-ssm-profile --role-name arcus-ec2-ssm-role --profile prathameshk421
+aws iam delete-instance-profile --instance-profile-name arcus-ec2-ssm-profile --profile prathameshk421
+aws iam detach-role-policy --role-name arcus-ec2-ssm-role --policy-arn arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore --profile prathameshk421
+aws iam delete-role --role-name arcus-ec2-ssm-role --profile prathameshk421
+aws iam delete-role-policy --role-name arcus-github-ssm-deploy-role --policy-name ArcusSSMDeployOnly --profile prathameshk421
+aws iam delete-role --role-name arcus-github-ssm-deploy-role --profile prathameshk421
+aws iam delete-open-id-connect-provider --open-id-connect-provider-arn arn:aws:iam::935071557571:oidc-provider/token.actions.githubusercontent.com --profile prathameshk421
 ```
