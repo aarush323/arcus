@@ -134,7 +134,7 @@ Read the arrows as the life of one call:
 
 ## 4. Deployment architecture — segmented zero-trust stack
 
-One Docker Compose stack (`deploy/docker-compose.yml`) with **no internet egress**, **3 segmented internal networks**, **end-to-end TLS 1.3 + mTLS** on every link, and **7 isolated per-service key volumes** — plus optional overlays for 50-agent scale (`docker-compose.scale.yml`) and Multi-MCP routing (`docker-compose.multimcp.yml`).
+One Docker Compose stack (`deploy/docker-compose.yml`) with **no internet egress**, **3 segmented internal networks**, **end-to-end TLS 1.3 + mTLS** on every link, and **7 isolated per-service key volumes** — plus optional overlays for 50-agent scale (`docker-compose.scale.yml`), Multi-MCP routing (`docker-compose.multimcp.yml`), and public AWS EC2 deployment (`docker-compose.aws.yml`).
 
 ```mermaid
 flowchart TB
@@ -144,7 +144,7 @@ flowchart TB
 
     subgraph INGRESS["zt_ingress (internal: true — edge · broker · soc)"]
         BROKER["🛡️ broker (Arcus gateway · ZT_STRICT_MODE=true)<br/>Go + ONNX · 4–8 vCPU / 8 GB · distroless · RO FS<br/>:8080 /mcp (mTLS + cnf.x5t#S256) · :9090 admin (mTLS CN=soc)"]
-        SOC["📺 zt-soc (:8090 TLS 1.3 + Bearer/Basic auth)<br/>reads audit log RO · verifies witness cosigs + CSP"]
+        SOC["📺 zt-soc (:8090 TLS 1.3 + Bearer/Basic auth)<br/>live 0→N SSE toggle · reads audit log RO · verifies witness cosigs"]
     end
 
     subgraph UPSTREAM["zt_upstream (internal: true — broker &amp; tool servers ONLY)"]
@@ -177,9 +177,10 @@ Key points a beginner should notice:
 - **Segmented internal networks (zero lateral movement):** `soc`, `approver`, and `edge` cannot reach `acmesim`; `acmesim`, `soc`, and `edge` cannot reach `approver`. `zt-witness` and `issuer-init` run with `network_mode: none`.
 - **7 isolated per-service key volumes:** offline `zt_issuer_keys` (CA, `policy.key`, `issuer.json`) is **never** mounted into broker, SOC, or tool servers. `zt_public_keys` and `zt_policy` are mounted read-only on the broker. Private keys must be `0600`/`0400` (`internal/config/keymode.go`).
 - **`ZT_STRICT_MODE=true` production guard:** refuses startup if policy is unsigned, detectors are off, HTTP/OTLP is plaintext, `AllowedHosts` is empty, mTLS client certs or token `cnf` binding are off, or witness/approver pubkeys are missing.
-- **Scale & Multi-MCP overlays:**
-  - `deploy/docker-compose.scale.yml`: swaps `socat` for **Nginx L4 TCP stream** (`deploy/nginx-stream.conf`, still zero TLS termination), 8 vCPU, 4 ONNX workers × 2 threads, 64-record audit group commit, 65,536 `nofile` for 50-agent concurrency.
+- **Scale, Multi-MCP & AWS EC2 overlays:**
+  - `deploy/docker-compose.scale.yml`: swaps `socat` for **Nginx L4 TCP stream** (`deploy/nginx-stream.conf`, still zero TLS termination), 8 vCPU, 4 ONNX workers × 2 threads (`ZT_CLASSIFIER_BUDGET=3500ms`), 64-record audit group commit, 65,536 `nofile` for 50-agent concurrency.
   - `deploy/docker-compose.multimcp.yml`: routes exact paths (`/mcp/core → acmesim:9000`, `/mcp/hr → acmesim-hr:9000`) with server-scoped tool pins (`policy/acme.multimcp.yaml`) and dedicated leaf certs (`zt_sim_hr_keys`).
+  - `deploy/docker-compose.aws.yml` + `deploy/Caddyfile` (`deploy/AWS_DEPLOYMENT.md`): stacks on top of base + scale + Multi-MCP with `ZT_STRICT_MODE=true` intact — offline `issuer-init-aws` (`network_mode: none`) adds `IP:$ZT_PUBLIC_IP` to `broker.crt`/`soc.crt` SANs, **Caddy** terminates public Let's Encrypt HTTPS on `:443` → `https://soc:8090` (verifying `ca.crt`, isolated to `zt_ingress` + `zt_edge`), and `edge` exposes only `:8080` publicly (`:9090`/`:8090` stay loopback-only). CI deploys via owner-approved GitHub OIDC + AWS SSM (`.github/workflows/ci.yml`).
 - Startup order matters: `ZT_STRICT_MODE` & `0600` key-mode checks → audit writer (verify chain + recover witness anchor & anti-rollback policy floor) → signed policy (version ≥ floor, compile) → JWKS (live atomic reload) → upstream mTLS connect → pin all tools → warm up ML → only then `/readyz = 200`. See `cmd/broker/main.go`.
 
 ### The binaries (each `cmd/*` is one small program)
@@ -567,6 +568,8 @@ Covered in §11: definition hash changes mid-flight → tool disappears from `to
 | 230 unseen held-out attacks | **98.7% detection** — 84% stopped by Gate 2 alone (defence in depth) |
 | 400 real benign tool outputs | 0.25% false-block rate |
 | Latency overhead | ~12 ms median / ~17 ms p99 (256-token outputs, 4 vCPU) |
+| Live AWS EC2 scale demo (`c7i.2xlarge`, Multi-MCP) | **20 parallel AI agents + 50-agent burst** (`100` mTLS calls in `4.63 s`, `0` errors / `0` 429s) · `171/171` records & `28` witness checkpoints verified |
+| Live AWS saturation & concurrency (1 broker, 4 ONNX workers) | **81.6 req/s** sustained (`100 req/s` target, `0` errors) · **6.4 ms** median (`4.8 ms` Gate 2 block) · **150** simultaneous workers (`0` 429s; clean `TM-31` shed at `200`) · `407 MiB` RAM · `3,217/3,217` audit records |
 | Audit tamper test | **5/5** modes caught (modify/delete/insert/reorder/truncate) |
 | Threat-model controls | 143 / 145 built (2 partial, 0 missing) |
 
@@ -587,7 +590,12 @@ sh scripts/demo-pins.sh       # rug-pull → block → signed re-approval (§11)
 docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml up -d
 # Multi-MCP mode (/mcp/core + /mcp/hr with server-scoped pins):
 docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml -f deploy/docker-compose.multimcp.yml up -d
-# then open https://127.0.0.1:8090/console
+# AWS EC2 public demo (adds Caddy Let's Encrypt :443 → SOC + offline SAN re-signer):
+ZT_PUBLIC_IP=<ip> ZT_SOC_DOMAIN=<domain> docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml -f deploy/docker-compose.multimcp.yml -f deploy/docker-compose.aws.yml up -d
+# Live AWS multi-agent demo launchers:
+sh scripts/demo-aws-20agents.sh   # 20-agent + 50-burst + saturation stress CLI
+sh scripts/demo-aws-hydrogen.sh   # 20 parallel autonomous live AI agents
+# then open https://127.0.0.1:8090/console (or https://<ZT_SOC_DOMAIN>/console on AWS)
 ```
 
 Reading order in code: `cmd/broker/main.go` (wiring) → `internal/gateway/call.go` (pipeline) → `internal/decide/decide.go` (ladder) → `internal/detect/engine.go` + `response.go` (Gate 1) → `internal/policy/acme.yaml` side-by-side with `policy/acme.yaml` rules firing in the examples → `techspec/ARCHITECTURE.md`, `PROXY.md`, `DETECT.md`, `DECISIONS.md`, `AUDIT.md`.

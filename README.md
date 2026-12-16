@@ -1,7 +1,10 @@
 <h1 align="center">
   <a href="#how-it-works">
-    <img alt="Arcus" src="assets/logo-light.svg#gh-light-mode-only" width="260">
-    <img alt="Arcus" src="assets/logo-dark.svg#gh-dark-mode-only" width="260">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
+      <img alt="Arcus" src="assets/logo-light.svg" width="260">
+    </picture>
   </a>
   <br>
   The inline Zero-Trust security gateway for enterprise AI agents.
@@ -19,7 +22,7 @@
 **Secure enterprise AI agents without trusting the model to police itself.** Arcus is a single static Go + CGo ONNX gateway that sits inline between AI agents and Model Context Protocol (MCP) tool servers, inspecting every call in both directions through two independent gates — stopping indirect prompt injection, data exfiltration, privilege escalation, and tool supply-chain rug pulls in milliseconds on CPU-only infrastructure.
 
 > [!TIP]
-> **Quick links:** [Demo Video](#demo) · [Live AWS Scale Demo](#aws-live-demo) · [How It Works](#how-it-works) · [Benchmarks](#benchmarks) · [Bonus Capabilities](#bonus-capabilities) · [Quickstart](#quickstart) · [Submission Package](submission/README.md)
+> **Quick links:** [Live Demo](#demo) · [How It Works](#how-it-works) · [Benchmarks](#benchmarks) · [Bonus Capabilities](#bonus-capabilities) · [Quickstart](#quickstart)
 
 <br>
 
@@ -47,34 +50,19 @@ Every call receives one of four explicit verdicts — **`ALLOW`**, **`ALLOW_WITH
 <br>
 
 <a id="demo"></a>
-
-## Demo video & live SOC console
-
-<p align="center">
-  <a href="submission/demo/arcus-demo.mp4">
-    <img src="assets/soc-overview.png" width="100%" alt="Arcus Real-Time SOC Console showing live decision stream, policy Sankey flow, forensic decision drawer, agent trust posture, and continuous audit chain verification.">
-  </a>
-</p>
-
-> **Watch the full walkthrough (5 min 40 s · 1080p):** [`submission/demo/arcus-demo.mp4`](submission/demo/arcus-demo.mp4) · Captions: [`submission/demo/arcus-demo.srt`](submission/demo/arcus-demo.srt)
->
-> Covers the Problem → Two-Gate Architecture → Live enforcement of all four outcomes (`Allow`, `Allow With Monitoring`, `Step-Up Validation`, `Block` + `HTTP 401`) → Go + CGo ONNX architecture decisions → Bronze & 270-run benchmarks → Tool schema pinning & atomic hot reload → Tamper-evident audit chain → Real-Time SOC Console & Closed-Loop Adaptive Trust.
-
-<br>
-
 <a id="aws-live-demo"></a>
 
-### Live AWS Multi-MCP Scale Demo (20 Parallel AI Agents + 50-Agent Fleet)
+## Live demo & SOC console
 
 Deployed live on AWS EC2 (`c7i.2xlarge`, `ap-southeast-2`) with Caddy Let's Encrypt HTTPS, strict mTLS + RFC 8705 `cnf`-bound JWTs across two upstream MCP servers (`/mcp/core` and `/mcp/hr`), and the live-session SOC console (`0 → N` real-time SSE view without mutating the audit chain). See [`deploy/AWS_DEPLOYMENT.md`](deploy/AWS_DEPLOYMENT.md) for the exact AWS playbook.
 
 <p align="center">
   <a href="assets/aws-live/arcus-aws-live-demo.mp4">
-    <img src="assets/aws-live/live-20-plus-50-overview.png" width="100%" alt="Live AWS SOC Console after 20 parallel Gemini 4 Hydrogen agents and a 50-agent concurrent fleet: 135 calls decided, 74 blocked, 16 poisoned payloads contained, 94 threat signals across 6 families.">
+    <img src="assets/aws-live/arcus-aws-live-demo.gif" width="100%" alt="Live AWS SOC Console demo: 20 parallel autonomous AI agents and a 50-agent concurrent fleet running against Arcus on AWS EC2.">
   </a>
 </p>
 
-> **Watch the trimmed live AWS capture (67 s · 30 fps H.264):** [`assets/aws-live/arcus-aws-live-demo.mp4`](assets/aws-live/arcus-aws-live-demo.mp4)
+> **Live AWS Multi-MCP Demo (67 s · 30 fps H.264):** [`assets/aws-live/arcus-aws-live-demo.mp4`](assets/aws-live/arcus-aws-live-demo.mp4) · **Full narrated walkthrough (5 min 40 s · 1080p):** [`submission/demo/arcus-demo.mp4`](submission/demo/arcus-demo.mp4) ([captions](submission/demo/arcus-demo.srt))
 >
 > Starts from a clean live-session `0` baseline → streams **20 parallel autonomous AI agents** (`finance`, `hr`, `customer_support`, `cloud_ops`, `security_investigator`, and unauthenticated red-team probes) plus a **50-agent concurrent multi-role burst** (`100` live mTLS calls in `4.63 s`, `0` errors, `0` HTTP 429s) → finishes with a full 6-tab SOC walkthrough and `zt-verify check` proof (`171 / 171` hash-chained records · `28` Ed25519 witness checkpoints verified).
 
@@ -314,7 +302,6 @@ Full reference: [`techspec/PROXY.md`](techspec/PROXY.md).
 
 | Path | Contents |
 |---|---|
-| `submission/` | Self-contained competition submission pack (demo video, PDFs, diagrams, specs, `SHA256SUMS.txt`) |
 | `cmd/broker`, `cmd/zt-soc`, `cmd/zt-verify`, `cmd/zt-policy`, `cmd/zt-witness` | Core Go binaries: gateway, SOC console, offline verifier, policy CLI & advisor, witness sidecar |
 | `cmd/zt-bench`, `cmd/zt-train`, `cmd/zt-mlsmoke`, `cmd/acmesim*` | Benchmarking, detector fitting, ONNX smoke tests, and 26-tool AcmeSim enterprise simulator |
 | `internal/` | Modular packages: `gateway`, `identity`, `policy`, `detect`, `analysis`, `decide`, `session`, `audit`, `quarantine`, `approve`, `upstream`, `sandbox`, `telemetry` |
@@ -326,27 +313,11 @@ Full reference: [`techspec/PROXY.md`](techspec/PROXY.md).
 
 </details>
 
-<br>
-
-## Submission package
-
-All competition deliverables are packaged together with verified SHA-256 checksums in [`submission/`](submission/README.md):
-
-| Deliverable | File |
-|---|---|
-| **Demo Video & Captions** | [`submission/demo/arcus-demo.mp4`](submission/demo/arcus-demo.mp4) · [`arcus-demo.srt`](submission/demo/arcus-demo.srt) |
-| **Technical Proposal (≤ 5 pp, A4)** | [`submission/docs/PROPOSAL.pdf`](submission/docs/PROPOSAL.pdf) · [`PROPOSAL.md`](submission/docs/PROPOSAL.md) |
-| **Security Evaluation Report (≤ 5 pp, A4)** | [`submission/docs/EVAL_REPORT.pdf`](submission/docs/EVAL_REPORT.pdf) · [`EVAL_REPORT.md`](submission/docs/EVAL_REPORT.md) |
-| **Master Index, Bronze Proof & Decision Ledger** | [`submission/docs/INDEX.pdf`](submission/docs/INDEX.pdf) · [`BRONZE_PROOF.md`](submission/docs/BRONZE_PROOF.md) · [`LEDGER.md`](submission/docs/LEDGER.md) |
-| **Architecture Diagrams** | [`submission/diagrams/architecture.pdf`](submission/diagrams/architecture.pdf) · [`.png`](submission/diagrams/architecture.png) · [`.svg`](submission/diagrams/architecture.svg) · [`trust-boundaries`](submission/diagrams/architecture-trust-boundaries.png) |
-| **Threat Model & Policy Bundle** | [`submission/specs/THREAT_MODEL.md`](submission/specs/THREAT_MODEL.md) · [`acme.yaml`](submission/specs/acme.yaml) · [`acme_policy_test.yaml`](submission/specs/acme_policy_test.yaml) |
-| **Checksums** | [`submission/SHA256SUMS.txt`](submission/SHA256SUMS.txt) |
-
 ---
 
 ## Team & Licence
 
-Built by **Team `Dear_basketball`** (TE Engineering, **PICT, Pune**) for **Techfest IIT Bombay × Zscaler — ZeroTrust AI**:
+Built by **Team `Dear_basketball`** (TY B.Tech, **PICT, Pune**) for **Techfest IIT Bombay × Zscaler — ZeroTrust AI**:
 **Aarush Oak** · **Prathamesh Kinagi** · **Aayush Kulkarni** · **Arnav Kulkarni**
 
 Licensed under the **MIT License** — see [`LICENSE`](LICENSE) and [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).

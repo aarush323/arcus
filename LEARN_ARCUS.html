@@ -230,7 +230,7 @@
 
 <section id="deploy">
   <h2><span class="no">03</span>Deployment — segmented zero-trust stack</h2>
-  <p class="lead">One Docker Compose stack (<code>deploy/docker-compose.yml</code>) with <b>no internet egress</b>, <b>3 segmented internal networks</b>, <b>end-to-end TLS 1.3 + mTLS</b> on every hop, and <b>per-service key custody</b> — plus optional overlays for 50-agent scale and Multi-MCP routing.</p>
+  <p class="lead">One Docker Compose stack (<code>deploy/docker-compose.yml</code>) with <b>no internet egress</b>, <b>3 segmented internal networks</b>, <b>end-to-end TLS 1.3 + mTLS</b> on every hop, and <b>per-service key custody</b> — plus optional overlays for 50-agent scale, Multi-MCP routing, and public AWS EC2 deployment.</p>
   <div class="fig">
   <svg viewBox="0 0 1200 660" role="img" aria-label="Segmented zero-trust deployment containers">
     <defs>
@@ -251,7 +251,7 @@
     <text x="605" y="52" fill="#f2b234" font-size="16.5" font-weight="700" text-anchor="middle">edge — L4 TCP ciphertext relay</text>
     <text x="605" y="76" fill="#a5b2cf" font-size="12.5" text-anchor="middle">socat (base) · Nginx stream (scale mode)</text>
     <text x="605" y="96" fill="#a5b2cf" font-size="12.5" text-anchor="middle">zero TLS termination · zero private keys</text>
-    <text x="605" y="116" fill="#a5b2cf" font-size="12.5" text-anchor="middle">only container with published host ports</text>
+    <text x="605" y="116" fill="#a5b2cf" font-size="12.5" text-anchor="middle">AWS mode adds Caddy :443 → https://soc:8090</text>
 
     <rect x="830" y="20" width="330" height="110" rx="14" fill="#172242" stroke="#a06bff" stroke-dasharray="6 4"/>
     <text x="995" y="52" fill="#c9a7ff" font-size="16" font-weight="700" text-anchor="middle">🔑 issuer-init (network: none)</text>
@@ -275,8 +275,8 @@
     <text x="147" y="290" fill="#a5b2cf" font-size="12" text-anchor="middle">:8090 TLS 1.3</text>
     <text x="147" y="310" fill="#a5b2cf" font-size="12" text-anchor="middle">Bearer/Basic auth</text>
     <text x="147" y="330" fill="#a5b2cf" font-size="12" text-anchor="middle">audit log RO only</text>
-    <text x="147" y="352" fill="#a5b2cf" font-size="11.5" text-anchor="middle">verifies witness</text>
-    <text x="147" y="370" fill="#a5b2cf" font-size="11.5" text-anchor="middle">cosigs + CSP</text>
+    <text x="147" y="352" fill="#a5b2cf" font-size="11.5" text-anchor="middle">live 0→N SSE view</text>
+    <text x="147" y="370" fill="#a5b2cf" font-size="11.5" text-anchor="middle">witness cosigs + CSP</text>
 
     <!-- Broker (right side of zt_ingress) -->
     <rect x="250" y="226" width="310" height="180" rx="12" fill="#172242" stroke="#2fbf71" stroke-width="2"/>
@@ -343,10 +343,11 @@
   </div>
   <div class="grid">
     <div class="card"><h4>🛡️ Strict Guard (<code>ZT_STRICT_MODE=true</code>)</h4><p>Refuses startup if policy is unsigned, detectors are disabled, HTTP/OTLP is plaintext, <code>AllowedHosts</code> is empty, mTLS client certs or token <code>cnf</code> binding are off, or witness/approver pubkeys are missing.</p></div>
-    <div class="card"><h4>⚡ Scale Overlay (<code>docker-compose.scale.yml</code>)</h4><p>Built for 50-agent concurrency: swaps <code>socat</code> for <b>Nginx L4 TCP stream</b> (still zero TLS termination), 8 vCPU, 4 ONNX workers × 2 threads, 64-record audit group commit, and 65,536 <code>nofile</code>.</p></div>
+    <div class="card"><h4>⚡ Scale Overlay (<code>docker-compose.scale.yml</code>)</h4><p>Built for 50-agent concurrency: swaps <code>socat</code> for <b>Nginx L4 TCP stream</b> (still zero TLS termination), 8 vCPU, 4 ONNX workers × 2 threads (<code>3500ms</code> budget), 64-record audit group commit, and 65,536 <code>nofile</code>.</p></div>
     <div class="card"><h4>🔀 Multi-MCP Overlay (<code>docker-compose.multimcp.yml</code>)</h4><p>One broker routes exact paths (<code>/mcp/core → acmesim:9000</code>, <code>/mcp/hr → acmesim-hr:9000</code>) with server-scoped tool pins (<code>acme.multimcp.yaml</code>) and dedicated per-server mTLS leaf certs.</p></div>
     <div class="card"><h4>🧪 Sentinel Adapter (<code>cmd/broker/sentinel.go</code>)</h4><p>Organizer sandbox mode keeps the same guarantees: persistent <code>0600</code> Ed25519 audit key, strict withhold placeholder, <code>Healthy()</code> gate on <code>/readyz</code> &amp; calls, and conservative <code>Restricted</code> default.</p></div>
   </div>
+  <div class="callout"><b>AWS EC2 Public Demo Overlay (<code>deploy/docker-compose.aws.yml</code> + <code>deploy/Caddyfile</code>):</b> stacks on top of base + scale + Multi-MCP without relaxing <code>ZT_STRICT_MODE</code>. Offline <code>issuer-init-aws</code> (<code>network_mode: none</code>) adds <code>IP:$ZT_PUBLIC_IP</code> to <code>broker.crt</code>/<code>soc.crt</code> SANs; <b>Caddy</b> terminates public Let's Encrypt HTTPS on <code>:443</code> and proxies strictly to <code>https://soc:8090</code> verifying <code>ca.crt</code> (isolated to <code>zt_ingress</code> + <code>zt_edge</code>); <code>edge</code> exposes only <code>:8080</code> (raw mTLS MCP) publicly while keeping <code>:9090</code>/<code>:8090</code> loopback-only. CI deploys via owner-approved GitHub OIDC + AWS SSM (<code>.github/workflows/ci.yml</code>).</div>
   <h3>Startup order (any failure = refuse to serve)</h3>
   <pre>ZT_STRICT_MODE &amp; 0600 key-mode checks → audit writer (verify chain + recover witness anchor &amp; anti-rollback floor)
 → signed policy (verify signature, version ≥ floor, compile) → load JWKS (live atomic reload)
@@ -775,7 +776,7 @@ flows:
     <tr><td><code>internal/audit</code></td><td>Hash chain · two-phase reconciliation · group commit · Merkle checkpoints · witness anchor recovery</td></tr>
     <tr><td><code>internal/approve · tlsutil · quarantine · upstream · transport</code></td><td>Signed step-up receipts · TLS 1.3/mTLS · quarantine store · Multi-MCP upstream + circuit breaker · HTTP/<code>MultiHTTPServer</code>/admin/stdio</td></tr>
     <tr><td><code>internal/sandbox · telemetry · config · analysis</code></td><td>Hardened Sentinel Go adapter · metrics/HTTPS OTLP · <code>ZT_STRICT_MODE</code> &amp; 0600 key-mode checks · detect+decide wiring</td></tr>
-    <tr><td><code>policy/ · deploy/ · bench/ · soc/ · techspec/ · train/</code></td><td>Rulebooks (<code>acme.yaml</code>, <code>acme.multimcp.yaml</code>) · Compose base/scale/multimcp + Nginx L4 · evals · TLS SOC · specs · ML data</td></tr>
+    <tr><td><code>policy/ · deploy/ · scripts/ · bench/ · soc/ · techspec/ · train/</code></td><td>Rulebooks (<code>acme.yaml</code>, <code>acme.multimcp.yaml</code>) · Compose base/scale/multimcp/aws + Nginx L4 &amp; Caddyfile · live AWS demo CLIs (<code>aws-demo</code>, <code>aws-hydrogen-swarm</code>) · evals · TLS SOC (live 0→N session toggle) · specs · ML data</td></tr>
   </table>
   <div class="callout warn"><b>Architecture is enforced by tests</b> (<code>internal/archcheck</code>): production packages can never import the test world (<code>sim/</code>, <code>bench/</code>), and pure packages (<code>core</code>, <code>jsonrpc</code>, <code>mcp</code>, <code>decide</code>) do zero I/O.</div>
   <h3>Why Go?</h3>
@@ -796,6 +797,8 @@ flows:
     <tr><td>230 unseen held-out attacks</td><td><b>98.7% detection</b> — 84% stopped by Gate 2 alone</td></tr>
     <tr><td>400 real benign tool outputs</td><td>0.25% false-block rate (1/400)</td></tr>
     <tr><td>Latency overhead (4 CPU, 50 req/s)</td><td>~12 ms median · ~17 ms p99 — CPU-only, no GPU</td></tr>
+    <tr><td>Live AWS EC2 scale demo (<code>c7i.2xlarge</code>, Multi-MCP)</td><td><b>20 parallel AI agents + 50-agent burst</b> (<code>100</code> mTLS calls in <code>4.63 s</code>, <code>0</code> errors, <code>0</code> 429s) · <code>171/171</code> records &amp; <code>28</code> witness checkpoints verified</td></tr>
+    <tr><td>Live AWS saturation &amp; concurrency (1 broker, 4 ONNX workers)</td><td><b>81.6 req/s</b> sustained (<code>100 req/s</code> target, <code>0</code> errors) · <b>6.4 ms</b> median (<code>4.8 ms</code> Gate 2 block) · <b>150</b> simultaneous workers (<code>0</code> 429s; clean <code>TM-31</code> shed at <code>200</code>) · <code>407 MiB</code> RAM · <code>3,217/3,217</code> audit records</td></tr>
     <tr><td>Audit tamper suite</td><td><b>5/5</b> modes caught (modify / delete / insert / reorder / truncate)</td></tr>
     <tr><td>Threat-model controls</td><td>143 / 145 built · 2 partial · 0 missing</td></tr>
   </table>
@@ -808,7 +811,12 @@ sh scripts/demo-pins.sh       # rug-pull → BLOCK → signed re-approval, zero 
 docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml up -d
 # Multi-MCP mode (/mcp/core + /mcp/hr with server-scoped pins):
 docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml -f deploy/docker-compose.multimcp.yml up -d
-# SOC console → https://127.0.0.1:8090/console</pre>
+# AWS EC2 public demo (adds Caddy Let's Encrypt :443 → SOC + offline SAN re-signer):
+ZT_PUBLIC_IP=&lt;ip&gt; ZT_SOC_DOMAIN=&lt;domain&gt; docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml -f deploy/docker-compose.multimcp.yml -f deploy/docker-compose.aws.yml up -d
+# Live AWS multi-agent demo launchers:
+sh scripts/demo-aws-20agents.sh   # 20-agent + 50-burst + saturation stress CLI
+sh scripts/demo-aws-hydrogen.sh   # 20 parallel autonomous live AI agents
+# SOC console → https://127.0.0.1:8090/console (or https://&lt;ZT_SOC_DOMAIN&gt;/console on AWS)</pre>
   <h3>Suggested reading order in the code</h3>
   <p><code>cmd/broker/main.go</code> (wiring) → <code>internal/gateway/call.go</code> (pipeline) → <code>internal/decide/decide.go</code> (verdict ladder) → <code>internal/detect/engine.go</code> + <code>response.go</code> (Gate 1) → <code>policy/acme.yaml</code> → specs in <code>techspec/</code>. Editable guide: <code>LEARN_ARCUS.md</code> · Draggable diagram: <code>arcus-architecture.excalidraw</code>.</p>
 </section>
