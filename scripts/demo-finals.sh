@@ -12,6 +12,12 @@
 #   sh scripts/demo-finals.sh --compose --interactive # Docker Compose + live clicking on stage
 #   sh scripts/demo-finals.sh --aws --auto            # Run against live AWS EC2 multi-MCP stack over mTLS + SSH
 #   sh scripts/demo-finals.sh --aws --interactive     # Live AWS EC2 + interactive 4-eyes clicking in https://<domain>/console#admin
+#   sh scripts/demo-finals.sh --aws --auto --hydrogen # Also spawn live autonomous Gemini 4 Hydrogen LLM subagents
+#
+# Optional flags:
+#   --hydrogen                  Spawn live autonomous Gemini 4 Hydrogen LLM subagents via scripts/aws-hydrogen-swarm (--aws)
+#   --hydrogen-agents N         Number of Hydrogen subagents to spawn (1..20, default: 10)
+#   --hydrogen-model MODEL      Hydrogen model ID (default: gemini-4-hydrogen-medium)
 #
 # Optional env vars:
 #   ARCUS_LOCAL_ROOT=/tmp/arcus-check   (default local stack root)
@@ -25,25 +31,48 @@ cd "$(dirname "$0")/.."
 MODE="local"
 APPROVE_MODE="auto"
 PAUSE_ACTS=0
+RUN_HYDROGEN=0
+HYDROGEN_AGENTS="${ZT_HYDROGEN_AGENTS:-10}"
+HYDROGEN_MODEL="${ZT_HYDROGEN_MODEL:-gemini-4-hydrogen-medium}"
 
-for arg in "$@"; do
-	case "$arg" in
-	--local) MODE="local" ;;
-	--compose) MODE="compose" ;;
-	--aws) MODE="aws" ;;
-	--auto) APPROVE_MODE="auto" ;;
-	--interactive) APPROVE_MODE="interactive" ;;
-	--pause) PAUSE_ACTS=1 ;;
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--local) MODE="local"; shift ;;
+	--compose) MODE="compose"; shift ;;
+	--aws) MODE="aws"; shift ;;
+	--auto) APPROVE_MODE="auto"; shift ;;
+	--interactive) APPROVE_MODE="interactive"; shift ;;
+	--pause) PAUSE_ACTS=1; shift ;;
+	--hydrogen) RUN_HYDROGEN=1; shift ;;
+	--hydrogen=*) RUN_HYDROGEN=1; HYDROGEN_AGENTS="${1#--hydrogen=}"; shift ;;
+	--hydrogen-agents)
+		[ $# -ge 2 ] || { echo "--hydrogen-agents requires a number (1..20)" >&2; exit 2; }
+		RUN_HYDROGEN=1
+		HYDROGEN_AGENTS="$2"
+		shift 2
+		;;
+	--hydrogen-agents=*) RUN_HYDROGEN=1; HYDROGEN_AGENTS="${1#--hydrogen-agents=}"; shift ;;
+	--hydrogen-model)
+		[ $# -ge 2 ] || { echo "--hydrogen-model requires a model ID" >&2; exit 2; }
+		HYDROGEN_MODEL="$2"
+		shift 2
+		;;
+	--hydrogen-model=*) HYDROGEN_MODEL="${1#--hydrogen-model=}"; shift ;;
 	-h | --help)
-		sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+		sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
 		exit 0
 		;;
 	*)
-		echo "unknown argument: $arg (try --help)" >&2
+		echo "unknown argument: $1 (try --help)" >&2
 		exit 2
 		;;
 	esac
 done
+
+if [ "$RUN_HYDROGEN" = 1 ] && [ "$MODE" != "aws" ]; then
+	echo "FAIL --hydrogen currently requires --aws mode (targets live AWS mTLS broker via scripts/aws-hydrogen-swarm)" >&2
+	exit 2
+fi
 
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
 	B=$(printf '\033[1m') G=$(printf '\033[32m') R=$(printf '\033[31m') Y=$(printf '\033[33m') C=$(printf '\033[36m') D=$(printf '\033[2m') N=$(printf '\033[0m')
@@ -404,6 +433,25 @@ else
 	fi
 	wait "$P2" || true
 	ok "Operator denial recorded cleanly in signed approval history"
+fi
+
+if [ "$RUN_HYDROGEN" = 1 ]; then
+	say "4b. Live autonomous Gemini 4 Hydrogen LLM subagents ($HYDROGEN_AGENTS parallel agents)"
+	printf '%s' "$T_FIN" >"$CREDS_DIR/finance.token"
+	printf '%s' "$T_HR" >"$CREDS_DIR/hr.token"
+	printf '%s' "$T_OPS" >"$CREDS_DIR/cloud_ops.token"
+	printf '%s' "$T_SEC" >"$CREDS_DIR/security_investigator.token"
+	printf '%s' "$T_SUP" >"$CREDS_DIR/customer_support.token"
+	chmod 600 "$CREDS_DIR"/*.token
+	sub "Spawning $HYDROGEN_AGENTS autonomous $HYDROGEN_MODEL subagents against $EC2_IP:8080 (/mcp/core & /mcp/hr)..."
+	go run ./scripts/aws-hydrogen-swarm \
+		--creds "$CREDS_DIR" \
+		--host "$EC2_IP" \
+		--port 8080 \
+		--agents "$HYDROGEN_AGENTS" \
+		--model "$HYDROGEN_MODEL"
+	ok "Autonomous Hydrogen LLM subagents completed ($HYDROGEN_AGENTS agents)"
+	maybe_pause
 fi
 
 say "5. Cryptographic audit chain & tamper verification"
