@@ -147,6 +147,8 @@ jobs:
               " -f deploy/docker-compose.yml"
               " -f deploy/docker-compose.scale.yml"
               " -f deploy/docker-compose.multimcp.yml"
+              " -f deploy/docker-compose.approver.yml"
+              " -f deploy/docker-compose.observability.yml"
               " -f deploy/docker-compose.aws.yml"
           )
           inner = """set -euo pipefail

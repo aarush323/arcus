@@ -1081,13 +1081,13 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
           <div class="panel tconn">
             <div class="tconn-hd"><h3>Prometheus</h3><span class="dec" id="promBadge">standby</span></div>
             <div class="tconn-meta" id="promSrc">Broker admin /metrics (mTLS + Bearer)</div>
-            <div class="tconn-acts"><a class="btn" data-local-service href="http://127.0.0.1:9091/targets" target="_blank" rel="noopener">Open targets</a></div>
+            <div class="tconn-acts"><a class="btn" data-local-service data-remote-href="/prometheus/targets" href="http://127.0.0.1:9091/targets" target="_blank" rel="noopener">Open targets</a></div>
           </div>
           <div class="panel tconn">
             <div class="tconn-hd"><h3>Grafana</h3><span class="dec accent">v39 · 5s</span></div>
             <div class="tconn-meta">Pre-wired 4-panel dashboard · job="arcus-broker"</div>
             <div class="tconn-acts">
-              <a class="btn" data-local-service href="http://127.0.0.1:3000/d/arcus-zerotrust-soc" target="_blank" rel="noopener">Open Grafana</a>
+              <a class="btn" data-local-service data-remote-href="/grafana/d/arcus-zerotrust-soc" href="http://127.0.0.1:3000/d/arcus-zerotrust-soc" target="_blank" rel="noopener">Open Grafana</a>
               <a class="btn" href="/api/grafana-dashboard" download="arcus-soc-grafana.json">JSON</a>
             </div>
           </div>
@@ -2946,7 +2946,14 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
   }
 
   if (!["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)) {
-    document.querySelectorAll("[data-local-service]").forEach(function (link) { link.remove(); });
+    document.querySelectorAll("[data-local-service]").forEach(function (link) {
+      var remote = link.getAttribute("data-remote-href");
+      if (remote) {
+        link.setAttribute("href", remote);
+      } else {
+        link.remove();
+      }
+    });
   }
   route(); drawMetricsBars(); tick(); loadCatalog(); refresh(); renderApprovals();
   setInterval(tick, 1000);

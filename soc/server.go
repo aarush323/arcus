@@ -201,6 +201,7 @@ func (s *Server) Handler() http.Handler {
 	app.HandleFunc("/", s.handlePage)
 	app.HandleFunc("/console", s.handlePage)
 	app.HandleFunc("/events", s.handleEvents)
+	app.HandleFunc("/api/auth-check", s.handleAuthCheck)
 	app.HandleFunc("/api/summary", s.handleSummary)
 	app.HandleFunc("/api/record/", s.handleRecord)
 	app.HandleFunc("/api/catalog", s.handleCatalog)
@@ -246,6 +247,17 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 		w.Header().Set("WWW-Authenticate", `Basic realm="arcus-soc"`)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 	})
+}
+
+// handleAuthCheck responds 204 once requireAuth succeeds, enabling reverse proxies
+// (e.g. Caddy forward_auth) to reuse SOC authentication for Grafana and Prometheus.
+func (s *Server) handleAuthCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // Run starts background workers and serves until ctx is cancelled.

@@ -1,10 +1,51 @@
 {$ZT_SOC_DOMAIN} {
-	reverse_proxy https://soc:8090 {
-		# Disable response buffering so live SOC /events SSE streams immediately.
-		flush_interval -1
-		transport http {
-			tls_trusted_ca_certs /var/lib/zt/public/ca.crt
-			tls_server_name soc
+	# Grafana (authenticated via SOC forward_auth using the same soc.token Basic/Bearer session).
+	@grafana path /grafana /grafana/*
+	handle @grafana {
+		route {
+			forward_auth https://soc:8090 {
+				uri /api/auth-check
+				transport http {
+					tls_trusted_ca_certs /var/lib/zt/public/ca.crt
+					tls_server_name soc
+				}
+			}
+			@grafana_root path /grafana
+			redir @grafana_root /grafana/ 308
+			reverse_proxy http://grafana:3000 {
+				header_up -Authorization
+			}
+		}
+	}
+
+	# Prometheus (authenticated via SOC forward_auth; strip /prometheus prefix so internal route stays / for Grafana).
+	@prometheus path /prometheus /prometheus/*
+	handle @prometheus {
+		route {
+			forward_auth https://soc:8090 {
+				uri /api/auth-check
+				transport http {
+					tls_trusted_ca_certs /var/lib/zt/public/ca.crt
+					tls_server_name soc
+				}
+			}
+			@prom_root path /prometheus
+			redir @prom_root /prometheus/ 308
+			uri strip_prefix /prometheus
+			reverse_proxy http://prometheus:9090 {
+				header_up -Authorization
+			}
+		}
+	}
+
+	handle {
+		reverse_proxy https://soc:8090 {
+			# Disable response buffering so live SOC /events SSE streams immediately.
+			flush_interval -1
+			transport http {
+				tls_trusted_ca_certs /var/lib/zt/public/ca.crt
+				tls_server_name soc
+			}
 		}
 	}
 }

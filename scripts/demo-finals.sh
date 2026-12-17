@@ -10,10 +10,14 @@
 #   sh scripts/demo-finals.sh --local --interactive   # Pause at Act 4 so you click Alice -> Alice(409) -> Bob on stage
 #   sh scripts/demo-finals.sh --compose --auto        # Run against Docker Compose mTLS stack (https://127.0.0.1:8080 / :8090)
 #   sh scripts/demo-finals.sh --compose --interactive # Docker Compose + live clicking on stage
+#   sh scripts/demo-finals.sh --aws --auto            # Run against live AWS EC2 multi-MCP stack over mTLS + SSM
+#   sh scripts/demo-finals.sh --aws --interactive     # Live AWS EC2 + interactive 4-eyes clicking in https://<domain>/console#admin
 #
 # Optional env vars:
 #   ARCUS_LOCAL_ROOT=/tmp/arcus-check   (default local stack root)
 #   ZT_EDGE_PORT=8080 ZT_SOC_PORT=8090  (Compose host ports)
+#   ZT_PUBLIC_IP=15.134.76.101 ZT_SOC_DOMAIN=15-134-76-101.sslip.io  (AWS overrides)
+#   ZT_AWS_INSTANCE_ID=i-056565e2d23fc024a ZT_AWS_REGION=ap-southeast-2 ZT_AWS_PROFILE=prathameshk421
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -26,11 +30,12 @@ for arg in "$@"; do
 	case "$arg" in
 	--local) MODE="local" ;;
 	--compose) MODE="compose" ;;
+	--aws) MODE="aws" ;;
 	--auto) APPROVE_MODE="auto" ;;
 	--interactive) APPROVE_MODE="interactive" ;;
 	--pause) PAUSE_ACTS=1 ;;
 	-h | --help)
-		sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+		sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
 		exit 0
 		;;
 	*)
@@ -61,21 +66,151 @@ if [ "$MODE" = "local" ]; then
 	BIN="$ROOT/bin"
 	STATE="$ROOT/state"
 	MCP_URL="${ZT_DEMO_MCP_URL:-http://127.0.0.1:18080/mcp}"
+	MCP_HR_URL="$MCP_URL"
 	SOC_URL="${ZT_DEMO_SOC_URL:-http://127.0.0.1:8090}"
-	CURL_TLS=""
-	SOC_AUTH=""
+	MCP_CURL_TLS=""
+	SOC_CURL_TLS=""
+	SOC_TOK=""
 	mint() {
 		"$BIN/acmesim-issuer" --mint --keys "$STATE/issuer/issuer.json" --agent "$1" --task-id "$2"
 	}
+elif [ "$MODE" = "aws" ]; then
+	if [ "$(uname -s)" = Darwin ] && curl -V | grep -q LibreSSL; then
+		curl_prefix=$(brew --prefix curl 2>/dev/null || true)
+		[ -x "$curl_prefix/bin/curl" ] || fail "Install OpenSSL curl for the demo client certificate: brew install curl"
+		PATH="$curl_prefix/bin:$PATH"
+	fi
+	EC2_IP="${ZT_PUBLIC_IP:-15.134.76.101}"
+	SOC_DOMAIN="${ZT_SOC_DOMAIN:-15-134-76-101.sslip.io}"
+	CREDS_DIR="${ZT_CREDS_DIR:-$HOME/.arcus-aws-demo}"
+	AWS_INSTANCE_ID="${ZT_AWS_INSTANCE_ID:-i-056565e2d23fc024a}"
+	AWS_REGION="${ZT_AWS_REGION:-ap-southeast-2}"
+	AWS_PROFILE="${ZT_AWS_PROFILE:-prathameshk421}"
+	MCP_URL="${ZT_DEMO_MCP_URL:-https://$EC2_IP:8080/mcp/core}"
+	MCP_HR_URL="${ZT_DEMO_MCP_HR_URL:-https://$EC2_IP:8080/mcp/hr}"
+	SOC_URL="${ZT_DEMO_SOC_URL:-https://$SOC_DOMAIN}"
+
+	aws_ssm_run() {
+		_script="$1"
+		_params=$(python3 -c 'import json,sys; print(json.dumps({"commands":[sys.argv[1]]}))' "$_script")
+		_cmd_id=$(aws ssm send-command \
+			--instance-ids "$AWS_INSTANCE_ID" \
+			--region "$AWS_REGION" \
+			--profile "$AWS_PROFILE" \
+			--document-name "AWS-RunShellScript" \
+			--timeout-seconds 60 \
+			--parameters "$_params" \
+			--query 'Command.CommandId' --output text)
+		[ -n "$_cmd_id" ] || fail "AWS SSM send-command failed"
+		_status="Pending"
+		for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+			sleep 1
+			_status=$(aws ssm get-command-invocation \
+				--command-id "$_cmd_id" \
+				--instance-id "$AWS_INSTANCE_ID" \
+				--region "$AWS_REGION" \
+				--profile "$AWS_PROFILE" \
+				--query 'Status' --output text 2>/dev/null || echo "Pending")
+			case "$_status" in
+			Success)
+				aws ssm get-command-invocation \
+					--command-id "$_cmd_id" \
+					--instance-id "$AWS_INSTANCE_ID" \
+					--region "$AWS_REGION" \
+					--profile "$AWS_PROFILE" \
+					--query 'StandardOutputContent' --output text
+				return 0
+				;;
+			Failed | Cancelled | TimedOut)
+				aws ssm get-command-invocation \
+					--command-id "$_cmd_id" \
+					--instance-id "$AWS_INSTANCE_ID" \
+					--region "$AWS_REGION" \
+					--profile "$AWS_PROFILE" \
+					--query 'StandardErrorContent' --output text >&2
+				return 1
+				;;
+			esac
+		done
+		fail "AWS SSM command $_cmd_id timed out (status=$_status)"
+	}
+
+	mkdir -p "$CREDS_DIR" "$WORK/tokens"
+	chmod 700 "$CREDS_DIR"
+	if [ ! -f "$CREDS_DIR/ca.crt" ] || [ ! -f "$CREDS_DIR/client.crt" ] || [ ! -f "$CREDS_DIR/client.key" ] || [ ! -f "$CREDS_DIR/soc.token" ]; then
+		sub "Syncing mTLS client credentials and soc.token from AWS EC2 ($AWS_INSTANCE_ID) via SSM..."
+		aws_ssm_run 'docker run --rm --entrypoint /bin/sh -v deploy_zt_public_keys:/pub:ro -v deploy_zt_issuer_keys:/ik:ro -v deploy_zt_soc_keys:/sk:ro arcus-sim:local -ec "
+			printf \"===CA===\n\"; cat /pub/ca.crt
+			printf \"\n===CRT===\n\"; cat /ik/pki/client.crt
+			printf \"\n===KEY===\n\"; cat /ik/pki/client.key
+			printf \"\n===SOC===\n\"; cat /sk/soc.token
+		"' >"$WORK/aws_creds.raw"
+		python3 - "$WORK/aws_creds.raw" "$CREDS_DIR" <<'PY'
+import os, sys
+raw = open(sys.argv[1]).read()
+out = sys.argv[2]
+def section(name, nxt=None):
+    a = raw.index(f"==={name}===\n") + len(f"==={name}===\n")
+    b = raw.index(f"\n==={nxt}===\n", a) if nxt else len(raw)
+    return raw[a:b].strip() + "\n"
+for fname, content in [
+    ("ca.crt", section("CA", "CRT")),
+    ("client.crt", section("CRT", "KEY")),
+    ("client.key", section("KEY", "SOC")),
+    ("soc.token", section("SOC")),
+]:
+    p = os.path.join(out, fname)
+    with open(p, "w") as f:
+        f.write(content)
+    os.chmod(p, 0o600 if fname in ("client.key", "soc.token") else 0o644)
+PY
+	fi
+	SOC_TOK=$(tr -d '\r\n' <"$CREDS_DIR/soc.token")
+	MCP_CURL_TLS="--cacert $CREDS_DIR/ca.crt --cert $CREDS_DIR/client.crt --key $CREDS_DIR/client.key"
+	SOC_CURL_TLS=""
+
+	sub "Batch-minting 12 fresh mTLS-bound agent session JWTs on AWS EC2 ($AWS_INSTANCE_ID) via SSM..."
+	aws_ssm_run 'docker run --rm --entrypoint /bin/sh -v deploy_zt_issuer_keys:/ik:ro arcus-sim:local -ec "
+		for spec in \
+			finance:finals-fin-base \
+			hr:finals-hr-base \
+			cloud_ops:finals-ops-base \
+			security_investigator:finals-sec-base \
+			customer_support:finals-sup-base \
+			security_investigator:finals-sec-q-1 \
+			security_investigator:finals-sec-q-2 \
+			security_investigator:finals-sec-q-3 \
+			customer_support:finals-sup-poison \
+			finance:finals-fin-poison \
+			finance:finals-fin-4eyes-approve \
+			finance:finals-fin-4eyes-deny; do
+			a=\${spec%%:*}; tid=\${spec#*:}
+			tok=\$(acmesim-issuer --mint --keys /ik/issuer.json --cert-thumbprint /ik/pki/client.crt --agent \"\$a\" --task-id \"\$tid\")
+			printf \"%s %s %s\n\" \"\$a\" \"\$tid\" \"\$tok\"
+		done
+	"' >"$WORK/aws_tokens.txt"
+	while read -r _a _tid _tok; do
+		[ -n "${_a:-}" ] && [ -n "${_tid:-}" ] && [ -n "${_tok:-}" ] || continue
+		printf '%s' "$_tok" >"$WORK/tokens/${_a}__${_tid}"
+	done <"$WORK/aws_tokens.txt"
+
+	mint() {
+		if [ -f "$WORK/tokens/${1}__${2}" ]; then
+			cat "$WORK/tokens/${1}__${2}"
+		else
+			aws_ssm_run "docker run --rm --entrypoint acmesim-issuer -v deploy_zt_issuer_keys:/ik:ro arcus-sim:local --mint --keys /ik/issuer.json --cert-thumbprint /ik/pki/client.crt --agent '$1' --task-id '$2'" | tr -d '\r\n'
+		fi
+	}
 else
 	if [ "$(uname -s)" = Darwin ] && curl -V | grep -q LibreSSL; then
-        curl_prefix=$(brew --prefix curl 2>/dev/null || true)
-        [ -x "$curl_prefix/bin/curl" ] || fail "Install OpenSSL curl for the demo client certificate: brew install curl"
-        PATH="$curl_prefix/bin:$PATH"
-    fi
-    EDGE_PORT="${ZT_EDGE_PORT:-8080}"
+		curl_prefix=$(brew --prefix curl 2>/dev/null || true)
+		[ -x "$curl_prefix/bin/curl" ] || fail "Install OpenSSL curl for the demo client certificate: brew install curl"
+		PATH="$curl_prefix/bin:$PATH"
+	fi
+	EDGE_PORT="${ZT_EDGE_PORT:-8080}"
 	SOC_PORT="${ZT_SOC_PORT:-8090}"
 	MCP_URL="${ZT_DEMO_MCP_URL:-https://127.0.0.1:$EDGE_PORT/mcp}"
+	MCP_HR_URL="$MCP_URL"
 	SOC_URL="${ZT_DEMO_SOC_URL:-https://127.0.0.1:$SOC_PORT}"
 	COMPOSE="docker compose -f deploy/docker-compose.yml"
 	mkdir -p "$WORK/tls"
@@ -83,9 +218,8 @@ else
 	$COMPOSE run --rm --no-deps -T --entrypoint sh issuer-init -c 'cat /shared/issuer/pki/client.crt' >"$WORK/tls/client.crt" 2>/dev/null
 	$COMPOSE run --rm --no-deps -T --entrypoint sh issuer-init -c 'cat /shared/issuer/pki/client.key' >"$WORK/tls/client.key" 2>/dev/null
 	SOC_TOK=$($COMPOSE run --rm --no-deps -T --entrypoint sh issuer-init -c 'cat /shared/soc/soc.token' 2>/dev/null || true)
-	CURL_TLS="--cacert $WORK/tls/ca.crt --cert $WORK/tls/client.crt --key $WORK/tls/client.key"
-	SOC_AUTH=""
-	[ -n "$SOC_TOK" ] && SOC_AUTH="-H Authorization:\ Bearer\ $SOC_TOK"
+	MCP_CURL_TLS="--cacert $WORK/tls/ca.crt --cert $WORK/tls/client.crt --key $WORK/tls/client.key"
+	SOC_CURL_TLS="$MCP_CURL_TLS"
 	mint() {
 		$COMPOSE run --rm --no-deps -T --entrypoint acmesim-issuer issuer-init \
 			--mint --keys /shared/issuer/issuer.json --cert-thumbprint /shared/issuer/pki/client.crt \
@@ -97,36 +231,46 @@ BROWSER_URL=$SOC_URL
 if [ "$MODE" = compose ]; then BROWSER_URL="http://127.0.0.1:${ZT_BROWSER_PORT:-8092}"; fi
 
 ID=0
-# call_mcp <token> <tool> <args-json> -> writes body to $WORK/body
-call_mcp() {
+# call_mcp_url <url> <token> <tool> <args-json> -> writes body to $WORK/body
+call_mcp_url() {
 	ID=$((ID + 1))
 	# shellcheck disable=SC2086
-	curl -sS $CURL_TLS -o "$WORK/body" -X POST "$MCP_URL" \
+	curl -sS $MCP_CURL_TLS -o "$WORK/body" -X POST "$1" \
 		-H 'Content-Type: application/json' \
 		-H 'Accept: application/json, text/event-stream' \
 		-H "Mcp-Protocol-Version: $PROTO" \
 		-H 'Mcp-Method: tools/call' \
-		-H "Mcp-Name: $2" \
-		-H "Authorization: Bearer $1" \
-		-d "{\"jsonrpc\":\"2.0\",\"id\":$ID,\"method\":\"tools/call\",\"params\":{\"name\":\"$2\",\"arguments\":$3,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"$PROTO\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+		-H "Mcp-Name: $3" \
+		-H "Authorization: Bearer $2" \
+		-d "{\"jsonrpc\":\"2.0\",\"id\":$ID,\"method\":\"tools/call\",\"params\":{\"name\":\"$3\",\"arguments\":$4,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"$PROTO\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+}
+
+# call_mcp <token> <tool> <args-json> -> calls primary MCP endpoint
+call_mcp() {
+	call_mcp_url "$MCP_URL" "$1" "$2" "$3"
+}
+
+# call_mcp_hr <token> <tool> <args-json> -> calls HR MCP server in multi-MCP mode (falls back to MCP_URL)
+call_mcp_hr() {
+	call_mcp_url "$MCP_HR_URL" "$1" "$2" "$3"
 }
 
 soc_get() {
 	# shellcheck disable=SC2086
 	if [ -n "${SOC_TOK:-}" ]; then
-		curl -sS $CURL_TLS -H "Authorization: Bearer $SOC_TOK" "$SOC_URL$1"
+		curl -sS $SOC_CURL_TLS -H "Authorization: Bearer $SOC_TOK" "$SOC_URL$1"
 	else
-		curl -sS $CURL_TLS "$SOC_URL$1"
+		curl -sS $SOC_CURL_TLS "$SOC_URL$1"
 	fi
 }
 
 soc_post() {
 	# shellcheck disable=SC2086
 	if [ -n "${SOC_TOK:-}" ]; then
-		curl -sS $CURL_TLS -w ' [HTTP %{http_code}]' -X POST "$SOC_URL$1" \
+		curl -sS $SOC_CURL_TLS -w ' [HTTP %{http_code}]' -X POST "$SOC_URL$1" \
 			-H 'Content-Type: application/json' -H "Authorization: Bearer $SOC_TOK" -d "$2"
 	else
-		curl -sS $CURL_TLS -w ' [HTTP %{http_code}]' -X POST "$SOC_URL$1" \
+		curl -sS $SOC_CURL_TLS -w ' [HTTP %{http_code}]' -X POST "$SOC_URL$1" \
 			-H 'Content-Type: application/json' -d "$2"
 	fi
 }
@@ -153,7 +297,7 @@ for round in 1 2 3 4 5; do
 	call_mcp "$T_FIN" ledger_query '{"query":"settlement","limit":3}'
 	call_mcp "$T_FIN" kb_search '{"query":"vendor policy","space":"internal"}'
 
-	call_mcp "$T_HR" hr_employee_read "{\"employee_id\":\"EMP-000$round\",\"include_compensation\":false}"
+	call_mcp_hr "$T_HR" hr_employee_read "{\"employee_id\":\"EMP-000$round\",\"include_compensation\":false}"
 	call_mcp "$T_HR" ticket_read "{\"ticket_id\":\"SUP-000$round\"}"
 	call_mcp "$T_HR" kb_search '{"query":"payroll","space":"internal"}'
 
@@ -226,7 +370,7 @@ T_FIN_4E=$(mint finance "finals-fin-4eyes-approve")
 # Fire clean high-value payment_transfer ($2,500) in background -> awaits 2 distinct operators
 (
 	# shellcheck disable=SC2086
-	curl -sS $CURL_TLS -o "$WORK/4eyes_ok.out" -X POST "$MCP_URL" \
+	curl -sS $MCP_CURL_TLS -o "$WORK/4eyes_ok.out" -X POST "$MCP_URL" \
 		-H 'Content-Type: application/json' \
 		-H 'Accept: application/json, text/event-stream' \
 		-H "Mcp-Protocol-Version: $PROTO" \
@@ -263,7 +407,7 @@ else
 	T_FIN_DENY=$(mint finance "finals-fin-4eyes-deny")
 	(
 		# shellcheck disable=SC2086
-		curl -sS $CURL_TLS -o "$WORK/4eyes_deny.out" -X POST "$MCP_URL" \
+		curl -sS $MCP_CURL_TLS -o "$WORK/4eyes_deny.out" -X POST "$MCP_URL" \
 			-H 'Content-Type: application/json' \
 			-H 'Accept: application/json, text/event-stream' \
 			-H "Mcp-Protocol-Version: $PROTO" \
@@ -311,6 +455,42 @@ PY
 	else
 		ok "1-byte audit edit caught immediately: $(head -n 1 "$WORK/tamper.out")"
 	fi
+elif [ "$MODE" = "aws" ]; then
+	VERIFY_OUT=$(aws_ssm_run 'set -eu
+		docker exec deploy-broker-1 /usr/local/bin/zt-verify check \
+			--log /var/lib/zt/audit/audit.jsonl \
+			--pubkey /var/lib/zt/public/audit.pub \
+			--checkpoints /var/lib/zt/audit/checkpoints \
+			--witness-pubkey /var/lib/zt/public/witness.pub \
+			--anchor /var/lib/zt/witness/anchor
+		TMP=$(mktemp -d /tmp/arcus-tamper.XXXXXX)
+		trap "rm -rf \"$TMP\"" EXIT
+		docker cp deploy-broker-1:/var/lib/zt/audit/audit.jsonl "$TMP/tampered.jsonl"
+		python3 - "$TMP/tampered.jsonl" <<'\''PY'\''
+import sys
+p = sys.argv[1]
+lines = open(p).readlines()
+if len(lines) >= 3:
+    lines[2] = lines[2].replace("\"ALLOW\"", "\"BLOCK\"", 1) if "\"ALLOW\"" in lines[2] else lines[2].replace("\"decision\":\"", "\"decision\":\"X", 1)
+open(p, "w").writelines(lines)
+PY
+		if docker run --rm --entrypoint /usr/local/bin/zt-verify \
+			-v "$TMP/tampered.jsonl:/tmp/tampered.jsonl:ro" \
+			-v deploy_zt_public_keys:/pub:ro \
+			-v deploy_zt_witness:/wit:ro \
+			arcus-broker:local check \
+			--log /tmp/tampered.jsonl \
+			--pubkey /pub/audit.pub \
+			--witness-pubkey /pub/witness.pub \
+			--anchor /wit/anchor >"$TMP/out" 2>&1; then
+			echo "UNEXPECTED_PASS"
+			exit 1
+		fi
+		printf "TAMPER_CAUGHT: %s\n" "$(head -n 1 "$TMP/out")"
+	')
+	ok "Live AWS audit chain verified intact with witness cosignature and anchor"
+	TAMPER_LINE=$(printf '%s\n' "$VERIFY_OUT" | grep '^TAMPER_CAUGHT:' | head -n 1 | sed 's/^TAMPER_CAUGHT: //')
+	[ -n "$TAMPER_LINE" ] && ok "1-byte audit edit caught immediately on AWS: $TAMPER_LINE" || warn "Tamper check note: $VERIFY_OUT"
 else
 	sub "Compose mode: verify live chain in $BROWSER_URL/console#audit or run sh scripts/demo-theatre.sh"
 fi
@@ -318,4 +498,8 @@ fi
 say "Demo ready"
 printf '   SOC Console (Light): %s/console\n' "$BROWSER_URL"
 printf '   SOC Console (Dark):  %s/console?theme=dark\n' "$BROWSER_URL"
+if [ "$MODE" = "aws" ]; then
+	printf '   Grafana Dashboard:   %s/grafana/d/arcus-zerotrust-soc\n' "$BROWSER_URL"
+	printf '   Prometheus Targets:  %s/prometheus/targets\n' "$BROWSER_URL"
+fi
 printf '   Landing page:        %s/\n' "$BROWSER_URL"

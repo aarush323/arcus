@@ -209,3 +209,45 @@ func TestMetricsScrapeOverMTLS(t *testing.T) {
 		t.Fatal("New accepted missing metrics CA")
 	}
 }
+
+func TestAuthCheckEndpoint(t *testing.T) {
+	_, logPath, pubPath, ckptDir := fixtureLog(t, 1)
+	srv, err := New(Options{
+		AuditPath:     logPath,
+		PubkeyPath:    pubPath,
+		CheckpointDir: ckptDir,
+		AuthToken:     "soc-secret-token",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+
+	// Unauthenticated request must fail with 401 and Basic challenge.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/auth-check", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated /api/auth-check = %d, want 401", rec.Code)
+	}
+	if !strings.Contains(rec.Header().Get("WWW-Authenticate"), `Basic realm="arcus-soc"`) {
+		t.Fatalf("missing WWW-Authenticate header: %q", rec.Header().Get("WWW-Authenticate"))
+	}
+
+	// Valid Basic auth succeeds with 204.
+	req := httptest.NewRequest(http.MethodGet, "/api/auth-check", nil)
+	req.SetBasicAuth("soc", "soc-secret-token")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("basic auth /api/auth-check = %d, want 204", rec.Code)
+	}
+
+	// Valid Bearer auth succeeds with 204.
+	req = httptest.NewRequest(http.MethodGet, "/api/auth-check", nil)
+	req.Header.Set("Authorization", "Bearer soc-secret-token")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("bearer auth /api/auth-check = %d, want 204", rec.Code)
+	}
+}

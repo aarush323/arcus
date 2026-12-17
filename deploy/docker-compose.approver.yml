@@ -17,6 +17,7 @@ services:
 
   approval-credentials:
     image: arcus-sim:local
+    pull_policy: never
     depends_on:
       issuer-init:
         condition: service_completed_successfully
