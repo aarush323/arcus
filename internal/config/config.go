@@ -110,12 +110,12 @@ type Audit struct {
 
 // Detect holds DETECT §10 settings.
 type Detect struct {
-	Detectors         []string // "all" or a list of families
-	ModelsDir         string
-	ORTLibDir         string // directory containing libonnxruntime.so
-	ArtefactsDir      string
-	DecideTablesPath  string
-	Purify            bool          // ZT_PURIFY: sentence-level purification of quarantined fields (DETECT §5.5, TRACKER F5)
+	Detectors                  []string // "all" or a list of families
+	ModelsDir                  string
+	ORTLibDir                  string // directory containing libonnxruntime.so
+	ArtefactsDir               string
+	DecideTablesPath           string
+	Purify                     bool          // ZT_PURIFY: sentence-level purification of quarantined fields (DETECT §5.5, TRACKER F5)
 	ClassifierWorkers          int           // ZT_CLASSIFIER_WORKERS: concurrent ONNX classifier calls (default 2)
 	ClassifierIntraOp          int           // ZT_CLASSIFIER_INTRA_OP: ONNX intra-op threads per worker (default 2)
 	ClassifierBudget           time.Duration // ZT_CLASSIFIER_BUDGET: per-response classifier timeout budget (default 700ms)

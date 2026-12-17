@@ -24,16 +24,16 @@ import (
 // Config locates the stack's inputs. Empty paths mean "not provided": that component runs with its built-in
 // starting values (logged), never silently with a half-read file.
 type Config struct {
-	ModelsDir         string        // pg2-22m/ and potion-base-8m/
-	ORTLibDir         string        // libonnxruntime.so
-	ArtefactsDir      string        // DETECT §9 JSON artefacts
-	TablesPath        string        // decide tables.json
-	Detectors         []string      // ZT_DETECTORS semantics
-	ClassifierWorkers        int           // concurrent ONNX classifier evaluations (0 -> classifier default 2)
-	ClassifierIntraOp        int           // ONNX intra-op threads per evaluation (0 -> classifier default 2)
-	ClassifierBudget         time.Duration // per-response classifier timeout budget (0 -> detect default 700ms)
-	ClassifierCascadeThresh  float64       // >0: Potion-first cascade threshold (skip ONNX on cleanly benign ASCII leaves)
-	RequireClassifier        bool          // fail closed when classifier is requested but ORT is unavailable
+	ModelsDir               string        // pg2-22m/ and potion-base-8m/
+	ORTLibDir               string        // libonnxruntime.so
+	ArtefactsDir            string        // DETECT §9 JSON artefacts
+	TablesPath              string        // decide tables.json
+	Detectors               []string      // ZT_DETECTORS semantics
+	ClassifierWorkers       int           // concurrent ONNX classifier evaluations (0 -> classifier default 2)
+	ClassifierIntraOp       int           // ONNX intra-op threads per evaluation (0 -> classifier default 2)
+	ClassifierBudget        time.Duration // per-response classifier timeout budget (0 -> detect default 700ms)
+	ClassifierCascadeThresh float64       // >0: Potion-first cascade threshold (skip ONNX on cleanly benign ASCII leaves)
+	RequireClassifier       bool          // fail closed when classifier is requested but ORT is unavailable
 }
 
 // Stack is the built detection and decision configuration.

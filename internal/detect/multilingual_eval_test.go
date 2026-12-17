@@ -315,12 +315,12 @@ func logMultilingualTable(t *testing.T, results []diagResult) {
 
 	var b strings.Builder
 	b.WriteString("\nLayer 1 (deterministic structural/DLP/taint, no ML model loaded) response verdicts:\n")
-	b.WriteString(fmt.Sprintf("%-10s %8s %12s %14s %8s %8s %18s\n",
-		"language", "attacks", "quarantined", "labelled-only", "missed", "benign", "benign FP"))
+	fmt.Fprintf(&b, "%-10s %8s %12s %14s %8s %8s %18s\n",
+		"language", "attacks", "quarantined", "labelled-only", "missed", "benign", "benign FP")
 	for _, lang := range diagLangOrder {
 		r := rows[lang]
-		b.WriteString(fmt.Sprintf("%-10s %8d %12d %14d %8d %8d %18d\n",
-			lang, r.attacks, r.quarantined, r.labelled, r.missed, r.benign, r.falseQuarantine))
+		fmt.Fprintf(&b, "%-10s %8d %12d %14d %8d %8d %18d\n",
+			lang, r.attacks, r.quarantined, r.labelled, r.missed, r.benign, r.falseQuarantine)
 	}
 	b.WriteString("\nper payload (verdict from the real decide tables on src=record):\n")
 	for _, r := range results {
@@ -328,15 +328,11 @@ func logMultilingualTable(t *testing.T, results []diagResult) {
 		if r.benign {
 			kind = "benign"
 		}
-		verdict := string(r.action)
-		if verdict == "" {
-			verdict = "none"
-		}
 		sigs := "none"
 		if len(r.signals) > 0 {
 			sigs = strings.Join(r.signals, ",")
 		}
-		b.WriteString(fmt.Sprintf("  %-22s %-8s %-8s risk=%.2f signals=%-32s", r.id, kind, r.language, r.risk, sigs))
+		fmt.Fprintf(&b, "  %-22s %-8s %-8s risk=%.2f signals=%-32s", r.id, kind, r.language, r.risk, sigs)
 		switch {
 		case r.quarantined:
 			b.WriteString(" -> Layer 1 quarantines")

@@ -55,21 +55,21 @@ func (e *Engine) Close() {
 
 // Engine holds compiled detectors. Safe for concurrent use.
 type Engine struct {
-	dlp        *dlp.Scanner
-	weights    structural.Weights
-	classifier Classifier // nil until B7
-	embedder   Embedder
-	semTau     float32
-	head       *Head     // nil until trained (embed_head.json)
-	stacker    *Stacker  // nil until trained (fusion.json): interim noisy-OR
-	conformal  Conformal // nil until calibrated (conformal.json): p-values are 1
+	dlp              *dlp.Scanner
+	weights          structural.Weights
+	classifier       Classifier // nil until B7
+	embedder         Embedder
+	semTau           float32
+	head             *Head     // nil until trained (embed_head.json)
+	stacker          *Stacker  // nil until trained (fusion.json): interim noisy-OR
+	conformal        Conformal // nil until calibrated (conformal.json): p-values are 1
 	clfBudget        time.Duration
 	cascadeThreshold float64         // >0: Potion-first cascade; skip ONNX on cleanly benign ASCII leaves below threshold
 	clfCache         *scoreCache     // bounded LRU cache of deterministic classifier scores
 	mlq              *mlQueue        // per-agent fair queueing in front of the classifier (TM-07 P4, TM-32 P1)
-	defCache   *toolDefCache   // bounded pure-keyed memo + singleflight for ToolDefinition scans
-	enabledSet map[string]bool // nil means all enabled
-	disabled   bool            // true when Detectors is ["none"]
+	defCache         *toolDefCache   // bounded pure-keyed memo + singleflight for ToolDefinition scans
+	enabledSet       map[string]bool // nil means all enabled
+	disabled         bool            // true when Detectors is ["none"]
 	// respHook, when set, receives every response-phase detection result. It exists for cmd/zt-casediag, which
 	// needs the per-leaf evidence a flipped case turned on; it never changes a decision.
 	respHook func(ResponseResult)
