@@ -284,6 +284,10 @@ func main() {
 
 // listenAndServe owns the socket so its deferred cleanup runs before main decides the exit code.
 func listenAndServe(ctx context.Context, srv *Server, logger *slog.Logger, sockPath, statePath string) error {
+	return listenAndServeReady(ctx, srv, logger, sockPath, statePath, nil)
+}
+
+func listenAndServeReady(ctx context.Context, srv *Server, logger *slog.Logger, sockPath, statePath string, ready chan<- struct{}) error {
 	ln, err := new(net.ListenConfig).Listen(ctx, "unix", sockPath)
 	if err != nil {
 		logger.Error("listen unix socket failed", "sock", sockPath, "error", err)
@@ -298,6 +302,9 @@ func listenAndServe(ctx context.Context, srv *Server, logger *slog.Logger, sockP
 	if err := os.Chmod(sockPath, 0o660); err != nil { //nolint:gosec // G302: group write lets the broker (shared group) connect; others get nothing
 		logger.Error("set witness socket mode failed", "sock", sockPath, "error", err)
 		return err
+	}
+	if ready != nil {
+		close(ready)
 	}
 
 	logger.Info("zt-witness listening", "sock", sockPath, "state", statePath, "witnessed_size", srv.lastSize)

@@ -189,21 +189,23 @@ func TestWitnessSocketIsNotWorldConnectable(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	ready := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- listenAndServe(ctx, srv, slog.New(slog.NewTextHandler(io.Discard, nil)), sockPath, "state")
+		done <- listenAndServeReady(ctx, srv, slog.New(slog.NewTextHandler(io.Discard, nil)), sockPath, "state", ready)
 	}()
 
-	// Wait for the listener to appear.
-	var info os.FileInfo
-	for i := 0; i < 100; i++ {
-		if info, err = os.Stat(sockPath); err == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	// Wait until the listener has bound and applied socket permissions.
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("listenAndServeReady exited before ready: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for witness socket %s", sockPath)
 	}
-	if info == nil {
-		t.Fatalf("witness socket %s did not appear: %v", sockPath, err)
+	info, err := os.Stat(sockPath)
+	if err != nil {
+		t.Fatalf("stat witness socket %s: %v", sockPath, err)
 	}
 	if perm := info.Mode().Perm(); perm != 0o660 {
 		t.Fatalf("witness socket mode = %04o, want 0660 (owner rw, group rw, others none)", perm)
