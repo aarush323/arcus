@@ -59,14 +59,27 @@ type Views struct {
 // Build computes all views of s.
 func Build(s string) Views {
 	v := Views{Raw: s}
+	ascii := isASCII(s)
 	// Decode Unicode Tag ASCII smuggling (U+E0020..U+E007E) before Normalize strips tag chars, so hidden
 	// instructions and attacker destinations still reach structural, DLP, and ML detectors.
-	smuggled := decodeUnicodeTags(s)
-	cleaned, ansi := stripANSI(s)
+	var smuggled string
+	if !ascii {
+		smuggled = decodeUnicodeTags(s)
+	}
+	cleaned, ansi := s, 0
+	if strings.IndexByte(s, 0x1b) >= 0 {
+		cleaned, ansi = stripANSI(s)
+	}
 	v.ANSISequences = ansi
-	v.Norm, v.InvisibleChars = Normalize(cleaned)
+	if ascii {
+		v.Norm = collapseSpaces(cleaned)
+	} else {
+		v.Norm, v.InvisibleChars = Normalize(cleaned)
+	}
 	v.Skeleton = Skeleton(v.Norm)
-	v.MixedScript = hasMixedScriptWord(v.Norm)
+	if !ascii {
+		v.MixedScript = hasMixedScriptWord(v.Norm)
+	}
 	v.Markup, v.HiddenMarkup = StripMarkup(v.Norm)
 	base := v.Norm
 	if v.Markup != "" {
@@ -85,9 +98,23 @@ func Build(s string) Views {
 	return v
 }
 
+// isASCII reports whether every byte in s is 7-bit ASCII (< 0x80).
+// Pure ASCII is invariant under NFKC and contains no invisible Cf/tag/filler or Cyrillic/Greek runes.
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 // Normalize applies NFKC, removes format characters (zero-width, bidi controls) and tag characters
 // iteratively, and collapses whitespace. It returns the text and how many invisible characters it removed.
 func Normalize(s string) (string, int) {
+	if isASCII(s) {
+		return collapseSpaces(s), 0
+	}
 	if !utf8.ValidString(s) {
 		s = strings.ToValidUTF8(s, "�")
 	}
@@ -149,6 +176,9 @@ func Skeleton(s string) string { return strings.ToLower(confusables.ToSkeleton(s
 // are confusable with Latin (e.g. Cyrillic "а" inside "pаyroll"), or a sentence that mixes Latin words with
 // all-Cyrillic/Greek confusable words (e.g. "оr" written entirely in Cyrillic inside English prose).
 func hasMixedScriptWord(s string) bool {
+	if isASCII(s) {
+		return false
+	}
 	hasLatinWord := false
 	hasConfusableOtherWord := false
 	for _, w := range strings.Fields(s) {

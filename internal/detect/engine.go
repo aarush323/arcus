@@ -63,8 +63,10 @@ type Engine struct {
 	head       *Head     // nil until trained (embed_head.json)
 	stacker    *Stacker  // nil until trained (fusion.json): interim noisy-OR
 	conformal  Conformal // nil until calibrated (conformal.json): p-values are 1
-	clfBudget  time.Duration
-	mlq        *mlQueue        // per-agent fair queueing in front of the classifier (TM-07 P4, TM-32 P1)
+	clfBudget        time.Duration
+	cascadeThreshold float64         // >0: Potion-first cascade; skip ONNX on cleanly benign ASCII leaves below threshold
+	clfCache         *scoreCache     // bounded LRU cache of deterministic classifier scores
+	mlq              *mlQueue        // per-agent fair queueing in front of the classifier (TM-07 P4, TM-32 P1)
 	defCache   *toolDefCache   // bounded pure-keyed memo + singleflight for ToolDefinition scans
 	enabledSet map[string]bool // nil means all enabled
 	disabled   bool            // true when Detectors is ["none"]
@@ -89,6 +91,12 @@ type Options struct {
 	// TM-32 P1; default 8). A call over the cap is treated as an ML timeout (MLFailed), so one agent cannot
 	// starve the classifier for the others and a flood cannot queue behind the 700 ms budget.
 	MaxInFlightPerAgent int
+	// CascadeThreshold enables the two-stage Potion-first ML cascade when > 0 (e.g., 0.12): cleanly benign ASCII
+	// leaves whose structural and Potion-8M embedding-head scores are both below CascadeThreshold skip ONNX BGE
+	// and fuse via Stacker.WithoutClassifier. Suspicious, evasive, tripwire, and non-ASCII leaves always run BGE.
+	CascadeThreshold float64
+	// ClassifierCacheSize bounds the deterministic leaf-score LRU cache (0 -> DefaultClassifierCacheSize, <0 disables).
+	ClassifierCacheSize int
 	Detectors           []string // ZT_DETECTORS semantics: empty or "all" enables all; "none" disables all; else enabled family names
 }
 
@@ -130,8 +138,13 @@ func New(opt Options) (*Engine, error) {
 	if err := opt.Conformal.validate(); err != nil {
 		return nil, err
 	}
+	cacheCap := opt.ClassifierCacheSize
+	if cacheCap == 0 {
+		cacheCap = DefaultClassifierCacheSize
+	}
 	return &Engine{dlp: s, weights: w, classifier: opt.Classifier, embedder: opt.Embedder, semTau: opt.SemanticTau, head: head,
 		stacker: opt.Stacker, conformal: opt.Conformal, clfBudget: cmp.Or(opt.ClassifierBudget, 700*time.Millisecond),
+		cascadeThreshold: opt.CascadeThreshold, clfCache: newScoreCache(cacheCap),
 		mlq: newMLQueue(opt.MaxInFlightPerAgent), defCache: newToolDefCache(), enabledSet: enabledSet, disabled: disabled}, nil
 }
 

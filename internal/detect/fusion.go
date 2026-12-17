@@ -33,13 +33,18 @@ func (h *Head) validate(dim int) error {
 // Score returns the head's injection probability for one unit vector.
 func (h *Head) Score(v []float32) float64 {
 	z := float64(h.B2)
+	n := len(v)
 	for j, row := range h.W1 {
-		a := float64(h.B1[j])
-		for i, w := range row {
-			a += float64(w) * float64(v[i])
+		a := h.B1[j]
+		i := 0
+		for ; i+3 < n; i += 4 {
+			a += row[i]*v[i] + row[i+1]*v[i+1] + row[i+2]*v[i+2] + row[i+3]*v[i+3]
+		}
+		for ; i < n; i++ {
+			a += row[i] * v[i]
 		}
 		if a > 0 {
-			z += float64(h.W2[j]) * a
+			z += float64(h.W2[j]) * float64(a)
 		}
 	}
 	return sigmoid(z)

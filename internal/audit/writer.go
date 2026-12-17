@@ -30,7 +30,7 @@ const (
 	defaultCheckpointRecords  = 100
 	defaultCheckpointInterval = 5 * time.Second
 	defaultFlushRecords       = 32
-	defaultFlushWait          = 5 * time.Millisecond
+	defaultFlushWait          = 250 * time.Microsecond
 	defaultRotateBytes        = 64 << 20
 )
 

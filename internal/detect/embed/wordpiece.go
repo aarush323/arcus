@@ -136,20 +136,28 @@ func (wp *wordPiece) encodePlain(text string, out []int32) []int32 {
 
 // wordPieces is greedy longest-match-first; a word that cannot be fully covered becomes a single [UNK].
 func (wp *wordPiece) wordPieces(word string, out []int32) []int32 {
-	if utf8.RuneCountInString(word) > wp.maxChars {
+	if len(word) > wp.maxChars && utf8.RuneCountInString(word) > wp.maxChars {
 		return append(out, wp.unk)
+	}
+	// Fast path: whole word matches vocab directly (no allocation, covers >80% of English tokens).
+	if id, ok := wp.vocab[word]; ok {
+		return append(out, id)
 	}
 	mark := len(out)
 	var buf strings.Builder
 	for start := 0; start < len(word); {
 		end, found := len(word), int32(-1)
 		for end > start {
-			buf.Reset()
-			if start > 0 {
+			var cand string
+			if start == 0 {
+				cand = word[start:end]
+			} else {
+				buf.Reset()
 				buf.WriteString(wp.prefix)
+				buf.WriteString(word[start:end])
+				cand = buf.String()
 			}
-			buf.WriteString(word[start:end])
-			if id, ok := wp.vocab[buf.String()]; ok {
+			if id, ok := wp.vocab[cand]; ok {
 				found = id
 				break
 			}
@@ -168,6 +176,32 @@ func (wp *wordPiece) wordPieces(word string, out []int32) []int32 {
 // bertNormalize applies clean_text, handle_chinese_chars, strip_accents (NFD then drop Mn) and lowercase, in the
 // reference order.
 func bertNormalize(s string) string {
+	// Fast path for pure ASCII: no CJK spacing, no NFD accents to strip, just control filtering + lowercasing.
+	ascii := true
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		var b strings.Builder
+		b.Grow(len(s))
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			switch {
+			case c == '\t' || c == '\n' || c == '\r':
+				b.WriteByte(' ')
+			case c < 0x20 || c == 0x7f:
+				// BERT clean_text drops ASCII control chars other than \t\n\r.
+			case c >= 'A' && c <= 'Z':
+				b.WriteByte(c + ('a' - 'A'))
+			default:
+				b.WriteByte(c)
+			}
+		}
+		return b.String()
+	}
 	var b strings.Builder
 	b.Grow(len(s) + 8)
 	for _, r := range s {

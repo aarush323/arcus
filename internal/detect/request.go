@@ -184,29 +184,61 @@ func (e *Engine) requestML(ctx context.Context, free []leafView, structScores []
 		}
 	}
 	if len(mlTexts) > 0 {
-		if dc.AgentID != "" {
-			if release, ok := e.mlq.acquire(dc.AgentID); ok {
-				defer release()
-			} else {
-				out.MLFailed = errMLQueueFull
-				out.Signals = append(out.Signals, core.Signal{ID: "availability.detector_timeout", Family: core.FamilyAvailability, PValue: 1,
-					Rule: "classifier/fair_queue", Note: "argument ML skipped: agent at fair-queue cap"})
+		var missTexts []string
+		var missKeys []scoreCacheKey
+		seenMiss := make(map[scoreCacheKey]int)
+		var missTargets [][]int
+		for k, txt := range mlTexts {
+			leafI := mlIdx[k]
+			lv := free[leafI]
+			evasive := lv.views.InvisibleChars >= 3 || lv.views.MixedScript || lv.views.HiddenMarkup || lv.views.ANSISequences > 0
+			if !e.needsClassifier(comps[leafI], false, evasive, lv.primaryScanText()) {
+				continue
 			}
+			key := makeScoreCacheKey(core.ChannelArg, txt)
+			if cached, ok := e.clfCache.get(key); ok {
+				comps[leafI].Classifier = max(comps[leafI].Classifier, float64(cached))
+				continue
+			}
+			if idx, dup := seenMiss[key]; dup {
+				missTargets[idx] = append(missTargets[idx], k)
+				continue
+			}
+			seenMiss[key] = len(missTexts)
+			missTexts = append(missTexts, txt)
+			missKeys = append(missKeys, key)
+			missTargets = append(missTargets, []int{k})
 		}
-		if out.MLFailed == nil {
-			budget := e.ClassifierBudget()
-			cctx, cancel := context.WithTimeout(ctx, budget)
-			got, err := e.classifier.Score(cctx, mlTexts, core.ChannelArg)
-			cancel()
-			for k, p := range got {
-				if p >= 0 {
-					comps[mlIdx[k]].Classifier = max(comps[mlIdx[k]].Classifier, float64(p))
+		if len(missTexts) > 0 {
+			if dc.AgentID != "" {
+				if release, ok := e.mlq.acquire(dc.AgentID); ok {
+					defer release()
+				} else {
+					out.MLFailed = errMLQueueFull
+					out.Signals = append(out.Signals, core.Signal{ID: "availability.detector_timeout", Family: core.FamilyAvailability, PValue: 1,
+						Rule: "classifier/fair_queue", Note: "argument ML skipped: agent at fair-queue cap"})
 				}
 			}
-			if err != nil {
-				out.MLFailed = err
-				out.Signals = append(out.Signals, core.Signal{ID: "availability.detector_timeout", Family: core.FamilyAvailability, PValue: 1,
-					Rule: "classifier/budget", Note: "argument classifier did not finish within budget"})
+			if out.MLFailed == nil {
+				budget := e.ClassifierBudget()
+				cctx, cancel := context.WithTimeout(ctx, budget)
+				got, err := e.classifier.Score(cctx, missTexts, core.ChannelArg)
+				cancel()
+				for k, p := range got {
+					if p >= 0 {
+						if err == nil {
+							e.clfCache.put(missKeys[k], p)
+						}
+						for _, mlK := range missTargets[k] {
+							comps[mlIdx[mlK]].Classifier = max(comps[mlIdx[mlK]].Classifier, float64(p))
+						}
+					}
+				}
+				if err != nil {
+					out.MLFailed = err
+					out.Signals = append(out.Signals, core.Signal{ID: "availability.detector_timeout", Family: core.FamilyAvailability, PValue: 1,
+						Rule: "classifier/budget", Note: "argument classifier did not finish within budget"})
+				}
 			}
 		}
 	}

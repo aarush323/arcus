@@ -77,28 +77,39 @@ func (m *Model) tokens(text string, ids []int32) []int32 {
 }
 
 func (m *Model) pool(ids []int32) []float32 {
-	v := make([]float32, m.dim)
+	dim := m.dim
+	v := make([]float32, dim)
 	if len(ids) == 0 {
 		return v
 	}
-	acc := make([]float64, m.dim)
+	// Stack-allocated accumulator for the standard 256-dim potion-base-8M model (0 extra heap allocs).
+	var stackAcc [256]float64
+	var acc []float64
+	if dim == len(stackAcc) {
+		acc = stackAcc[:]
+	} else {
+		acc = make([]float64, dim)
+	}
 	for _, id := range ids {
-		row := m.rows[int(id)*m.dim : int(id+1)*m.dim]
+		row := m.rows[int(id)*dim : int(id+1)*dim]
 		for j, x := range row {
 			acc[j] += float64(x)
 		}
 	}
+	invLen := 1.0 / float64(len(ids))
 	var sq float64
 	for j := range acc {
-		acc[j] /= float64(len(ids))
-		sq += acc[j] * acc[j]
+		a := acc[j] * invLen
+		acc[j] = a
+		sq += a * a
 	}
 	n := math.Sqrt(sq)
 	if n == 0 {
 		return v
 	}
+	invN := 1.0 / n
 	for j := range acc {
-		v[j] = float32(acc[j] / n)
+		v[j] = float32(acc[j] * invN)
 	}
 	return v
 }

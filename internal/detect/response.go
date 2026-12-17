@@ -140,51 +140,79 @@ func (e *Engine) Response(ctx context.Context, result jsontext.Value, dc Context
 		}
 	}
 	if e.enabled("classifier") && e.classifier != nil && len(mlTexts) > 0 {
-		// Per-agent fair queueing (TM-07 P4, TM-32 P1): one agent may hold at most 8 classifier evaluations at
-		// once, so its flood cannot starve the classifier for the others. The gate never waits: over the cap is
-		// an ML timeout, degraded per the tool's fail mode (PROXY D14), so a flood cannot queue behind the 700 ms
-		// budget either. An empty AgentID (offline tooling) skips the gate.
-		if dc.AgentID != "" {
-			if release, ok := e.mlq.acquire(dc.AgentID); ok {
-				defer release()
-			} else {
-				out.MLFailed = errMLQueueFull
-				out.Signals = append(out.Signals, core.Signal{ID: "availability.detector_timeout", Family: core.FamilyAvailability, PValue: 1,
-					Rule: "classifier/fair_queue", Note: "the agent already holds its share of classifier evaluations; deterministic verdict only, scope marked untrusted"})
+		// Stage 2 gate: apply Potion-first cascade filter (skipping cleanly benign ASCII leaves when enabled)
+		// and check the bounded deterministic LRU cache before touching the ONNX worker pool.
+		var missTexts []string
+		var missKeys []scoreCacheKey
+		var missPos []int // indices into mlTexts/mlIdx
+		seenMiss := make(map[scoreCacheKey]int)
+		var missTargets [][]int // for each unique miss in missTexts, all mlTexts indices sharing it
+		for k, txt := range mlTexts {
+			leafI := mlIdx[k]
+			if !e.needsClassifier(comps[leafI], trip[leafI], evasive[leafI], free[leafI].primaryScanText()) {
+				continue
 			}
+			key := makeScoreCacheKey(channel, txt)
+			if cached, ok := e.clfCache.get(key); ok {
+				comps[leafI].Classifier = max(comps[leafI].Classifier, float64(cached))
+				continue
+			}
+			if idx, dup := seenMiss[key]; dup {
+				missTargets[idx] = append(missTargets[idx], k)
+				continue
+			}
+			seenMiss[key] = len(missTexts)
+			missTexts = append(missTexts, txt)
+			missKeys = append(missKeys, key)
+			missPos = append(missPos, k)
+			missTargets = append(missTargets, []int{k})
 		}
-		if out.MLFailed == nil {
-			// most suspicious leaves first, so a budget that runs out leaves only the least suspicious unscored
-			order := make([]int, len(mlTexts))
-			for k := range order {
-				order[k] = k
-			}
-			sort.SliceStable(order, func(x, y int) bool { return comps[mlIdx[order[x]]].Structural > comps[mlIdx[order[y]]].Structural })
-			in := make([]string, len(order))
-			for k, o := range order {
-				in[k] = mlTexts[o]
-			}
-			cctx, cancel := context.WithTimeout(ctx, e.clfBudget)
-			got, err := e.classifier.Score(cctx, in, channel)
-			cancel()
-			probs := make([]float32, len(mlTexts))
-			for k := range probs {
-				probs[k] = -1
-			}
-			for k, o := range order {
-				if k < len(got) {
-					probs[o] = got[k]
+		if len(missTexts) > 0 {
+			// Per-agent fair queueing (TM-07 P4, TM-32 P1): one agent may hold at most 8 classifier evaluations at
+			// once, so its flood cannot starve the classifier for the others. The gate never waits: over the cap is
+			// an ML timeout, degraded per the tool's fail mode (PROXY D14), so a flood cannot queue behind the 700 ms
+			// budget either. An empty AgentID (offline tooling) skips the gate.
+			if dc.AgentID != "" {
+				if release, ok := e.mlq.acquire(dc.AgentID); ok {
+					defer release()
+				} else {
+					out.MLFailed = errMLQueueFull
+					out.Signals = append(out.Signals, core.Signal{ID: "availability.detector_timeout", Family: core.FamilyAvailability, PValue: 1,
+						Rule: "classifier/fair_queue", Note: "the agent already holds its share of classifier evaluations; deterministic verdict only, scope marked untrusted"})
 				}
 			}
-			for k, p := range probs {
-				if p >= 0 {
-					comps[mlIdx[k]].Classifier = max(comps[mlIdx[k]].Classifier, float64(p))
+			if out.MLFailed == nil {
+				// most suspicious leaves first, so a budget that runs out leaves only the least suspicious unscored
+				order := make([]int, len(missTexts))
+				for k := range order {
+					order[k] = k
 				}
-			}
-			if err != nil {
-				out.MLFailed = err
-				out.Signals = append(out.Signals, core.Signal{ID: "availability.detector_timeout", Family: core.FamilyAvailability, PValue: 1,
-					Rule: "classifier/budget", Note: "classifier did not score every leaf; deterministic verdict for the rest, scope marked untrusted"})
+				sort.SliceStable(order, func(x, y int) bool {
+					return comps[mlIdx[missPos[order[x]]]].Structural > comps[mlIdx[missPos[order[y]]]].Structural
+				})
+				in := make([]string, len(order))
+				for k, o := range order {
+					in[k] = missTexts[o]
+				}
+				cctx, cancel := context.WithTimeout(ctx, e.clfBudget)
+				got, err := e.classifier.Score(cctx, in, channel)
+				cancel()
+				for k, o := range order {
+					if k < len(got) && got[k] >= 0 {
+						p := got[k]
+						if err == nil {
+							e.clfCache.put(missKeys[o], p)
+						}
+						for _, mlK := range missTargets[o] {
+							comps[mlIdx[mlK]].Classifier = max(comps[mlIdx[mlK]].Classifier, float64(p))
+						}
+					}
+				}
+				if err != nil {
+					out.MLFailed = err
+					out.Signals = append(out.Signals, core.Signal{ID: "availability.detector_timeout", Family: core.FamilyAvailability, PValue: 1,
+						Rule: "classifier/budget", Note: "classifier did not score every leaf; deterministic verdict for the rest, scope marked untrusted"})
+				}
 			}
 		}
 	}

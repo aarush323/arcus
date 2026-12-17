@@ -5,6 +5,7 @@ package classifier
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 
@@ -81,14 +82,32 @@ func (m *Model) Score(ctx context.Context, texts []string, _ core.Channel) ([]fl
 	var chunks []chunk.Chunk
 	for i, t := range texts {
 		out[i] = -1
+		if t == "" {
+			out[i] = 0
+			continue
+		}
+		// Fast path: single-chunk texts skip redundant structural.Extract prioritization.
+		if len(t) <= m.cfg.ChunkChars {
+			chunks = append(chunks, chunk.Chunk{Text: t, Owner: i})
+			continue
+		}
 		cs, _ := chunk.SplitPrioritized([]string{t}, m.cfg.ChunkChars, m.cfg.OverlapChrs, m.cfg.MaxChunks, func(w string) float64 {
 			return structural.Extract(structural.Input{Raw: w, Norm: w}).Score(structural.DefaultWeights)
 		})
-		if len(cs) == 0 || t == "" {
+		if len(cs) == 0 {
 			out[i] = 0
 		}
 		for _, c := range cs {
 			chunks = append(chunks, chunk.Chunk{Text: c.Text, Owner: i})
+		}
+	}
+	// Within small priority windows (4×BatchSize), group chunks by length so short leaves aren't padded
+	// to long leaves inside the same ONNX forward pass, while preserving suspicious-first priority order.
+	if win := m.cfg.BatchSize * 4; win > 1 && len(chunks) > m.cfg.BatchSize {
+		for s := 0; s < len(chunks); s += win {
+			end := min(s+win, len(chunks))
+			sub := chunks[s:end]
+			sort.SliceStable(sub, func(a, b int) bool { return len(sub[a].Text) < len(sub[b].Text) })
 		}
 	}
 	select {

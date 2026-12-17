@@ -29,10 +29,11 @@ type Config struct {
 	ArtefactsDir      string        // DETECT §9 JSON artefacts
 	TablesPath        string        // decide tables.json
 	Detectors         []string      // ZT_DETECTORS semantics
-	ClassifierWorkers int           // concurrent ONNX classifier evaluations (0 -> classifier default 2)
-	ClassifierIntraOp int           // ONNX intra-op threads per evaluation (0 -> classifier default 2)
-	ClassifierBudget  time.Duration // per-response classifier timeout budget (0 -> detect default 700ms)
-	RequireClassifier bool          // fail closed when classifier is requested but ORT is unavailable
+	ClassifierWorkers        int           // concurrent ONNX classifier evaluations (0 -> classifier default 2)
+	ClassifierIntraOp        int           // ONNX intra-op threads per evaluation (0 -> classifier default 2)
+	ClassifierBudget         time.Duration // per-response classifier timeout budget (0 -> detect default 700ms)
+	ClassifierCascadeThresh  float64       // >0: Potion-first cascade threshold (skip ONNX on cleanly benign ASCII leaves)
+	RequireClassifier        bool          // fail closed when classifier is requested but ORT is unavailable
 }
 
 // Stack is the built detection and decision configuration.
@@ -141,7 +142,8 @@ func Build(cfg Config, log *slog.Logger) (*Stack, error) {
 		st.Digests[k] = v
 	}
 	opt := detect.Options{Classifier: st.Classifier, SemanticTau: arts.SemanticTau, Weights: arts.Weights,
-		Stacker: arts.Stacker, Conformal: arts.Conformal, ClassifierBudget: cfg.ClassifierBudget, Detectors: cfg.Detectors}
+		Stacker: arts.Stacker, Conformal: arts.Conformal, ClassifierBudget: cfg.ClassifierBudget,
+		CascadeThreshold: cfg.ClassifierCascadeThresh, Detectors: cfg.Detectors}
 	if st.Embedder != nil {
 		opt.Embedder, opt.Head = st.Embedder, arts.Head
 	} else if arts.Head != nil {
