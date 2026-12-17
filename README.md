@@ -62,7 +62,7 @@ Deployed live on AWS EC2 (`c7i.2xlarge`, `ap-southeast-2`) with Caddy Let's Encr
   </a>
 </p>
 
-> **Narrated Live AWS Demo (2 min 23 s · 1080p 30 fps H.264):** [`assets/aws-live/arcus-aws-live-demo.mp4`](assets/aws-live/arcus-aws-live-demo.mp4) ([captions](assets/aws-live/arcus-aws-live-demo.srt)) · **Original submission walkthrough (5 min 40 s · 1080p):** [`submission/demo/arcus-demo.mp4`](submission/demo/arcus-demo.mp4) ([captions](submission/demo/arcus-demo.srt))
+> **Narrated Live AWS Demo (2 min 27 s · 1080p 30 fps H.264):** [`assets/aws-live/arcus-aws-live-demo.mp4`](assets/aws-live/arcus-aws-live-demo.mp4) ([captions](assets/aws-live/arcus-aws-live-demo.srt)) · **Original submission walkthrough (5 min 40 s · 1080p):** [`submission/demo/arcus-demo.mp4`](submission/demo/arcus-demo.mp4) ([captions](submission/demo/arcus-demo.srt))
 >
 > Starts from a clean **`0`-state** AWS EC2 deployment → streams **76 legitimate calls across 5 least-privilege roles & 2 isolated MCP servers** (`/mcp/core`, `/mcp/hr`) → quarantines indirect prompt injection (`SIEM LOG-0005`), blocks **32 multi-vector attacks** pre-execution, and drives compromised Adaptive Trust straight to `RESTRICTED` → demonstrates **live 4-Eyes Ed25519 step-up** (`Alice 202` → `Alice duplicate 409 Conflict` → `Bob 200` signed receipt bound to `args_sha256` + `policy_digest`) → unleashes **20 real parallel autonomous Gemini 4 Hydrogen LLM subagents** live against AWS → catches a **1-byte audit edit** (`TAMPER DETECTED [MODIFIED] tampered.jsonl:3 seq=3`) → finishes with **live-spiking Grafana** & **Prometheus mTLS** (`arcus-broker 1/1 UP`).
 
