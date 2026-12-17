@@ -114,6 +114,21 @@ Keep the submission boundary clear: `submission-r1` (`9592d73`) is the frozen co
 - **First bottleneck identified honestly:** Under sustained 50–100 req/s across 5 shared agent identities, the 4-worker CPU ONNX pool (`ZT_CLASSIFIER_WORKERS=4`) and per-agent ML fair queue (`DefaultMaxInFlightPerAgent=8`) create the `~2.6–2.7 s` p99 tail on response scans (still `11×` under the 30 s budget), while deterministic Gate 2 blocks hold **`4.8 ms` median (`≤ 41 ms` p99)** even at 100 req/s. Note also that repeated rapid calls from the same 5 agent IDs triggered adaptive trust/abuse blocks in the 50–100 req/s tiers, shifting the allow/block mix from 63/37 at 25 req/s to 46/54 at 100 req/s.
 - **Post-run footprint & audit proof:** Broker RAM stabilized at **`407.2 MiB`** (0 crashes, instant CPU drain to `0.21%`), and offline `zt-verify check` verified **`3,217 / 3,217`** hash-chained records and **`70`** Ed25519 witness checkpoints with zero gaps.
 
+### Post-optimization live AWS `c7i.2xlarge` verification (`0cd1290`, Dec 17)
+
+Same host (`i-056565e2d23fc024a`, `c7i.2xlarge`, `ap-southeast-2`, loopback mTLS + JWT + full ML + witnessed audit) after landing commit `8fd9e6e` (4,096-entry deterministic LRU leaf cache + in-batch dedupe, ASCII fast paths, single-chunk/length-bucketed ONNX batching, `defaultFlushWait: 250µs`):
+
+| Concurrency Tier (`aws-demo --stress`) | Wall Time | Calls | Errors | `p50` | `p95` | `p99` | vs. Baseline `p99` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **20-agent mixed red-team fleet** | 0.72 s | 36 | 0 | **6.6 ms** | 691.7 ms | 708.0 ms | Gate 2 Blocks `3.7–4.6 ms` |
+| **25 simultaneous agents** | **0.05 s** | 50 | 0 | **10.3 ms** | 35.4 ms | **46.0 ms** | **20× faster** (`917.6 → 46.0 ms`) |
+| **50 simultaneous agents** | **0.11 s** | 100 | 0 | **26.5 ms** | 90.6 ms | **90.7 ms** | **23× faster** (`2,067.9 → 90.7 ms`) |
+| **100 simultaneous agents** | **0.16 s** | 200 | 0 | **46.2 ms** | 99.9 ms | **142.0 ms** | **17× faster** (`2,380.1 → 142.0 ms`) |
+| **150 simultaneous agents** | **0.19 s** | 300 | **0** | **62.9 ms** | 132.0 ms | **172.8 ms** | **15× faster** (`2,535.2 → 172.8 ms`, ~1,579 req/s) |
+
+- **MatMul-only QInt8 on Intel AVX-512 (`c7i.2xlarge`, 2 intra-op threads, `scripts/quantize_classifier.py`):** model size **`127.5 MiB → 66.5 MiB`** (**1.92× smaller**), per-leaf inference **`4.87 ms → 2.50 ms`** (**1.95× faster**), parity `mean |P_fp32 - P_int8| = 0.0060`, `max = 0.0340` (`0.0000` drift on IBAN injection, `0.0013` on system override).
+- **Post-stress audit & witness verification (`zt-verify check`):** **`4,444 / 4,444`** hash-chained records verified, **`96 / 96`** Ed25519 witness checkpoints verified, external anchor matched (`seq=4444`); `zt-verify export --format ecs` verified streaming valid ECS `8.11.0` JSONL live.
+
 ### Multi-broker & enterprise scaling answer (for Zscaler judges)
 
 > “We deliberately keep security history authoritative for each agent across multiple MCP servers. Our current deployment demonstrates concurrent enforcement up to 150 simultaneous workers and 81.6 sustained req/s with independent audit verification. For enterprise expansion, we would partition brokers by authenticated policy domain, with independent witnesses, credentials, and distinct JWT audiences. Active-active replication would follow once we establish consistent security-state updates, approval replay protection, and verifiable audit ordering.”
