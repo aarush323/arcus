@@ -116,9 +116,10 @@ type Detect struct {
 	ArtefactsDir      string
 	DecideTablesPath  string
 	Purify            bool          // ZT_PURIFY: sentence-level purification of quarantined fields (DETECT §5.5, TRACKER F5)
-	ClassifierWorkers int           // ZT_CLASSIFIER_WORKERS: concurrent ONNX classifier calls (default 2)
-	ClassifierIntraOp int           // ZT_CLASSIFIER_INTRA_OP: ONNX intra-op threads per worker (default 2)
-	ClassifierBudget  time.Duration // ZT_CLASSIFIER_BUDGET: per-response classifier timeout budget (default 700ms)
+	ClassifierWorkers          int           // ZT_CLASSIFIER_WORKERS: concurrent ONNX classifier calls (default 2)
+	ClassifierIntraOp          int           // ZT_CLASSIFIER_INTRA_OP: ONNX intra-op threads per worker (default 2)
+	ClassifierBudget           time.Duration // ZT_CLASSIFIER_BUDGET: per-response classifier timeout budget (default 700ms)
+	ClassifierCascadeThreshold float64       // ZT_CLASSIFIER_CASCADE_THRESHOLD: >0 skips ONNX on cleanly benign ASCII leaves below threshold
 }
 
 // Telemetry holds the tracing settings (PROXY D16, D17). They use the standard OpenTelemetry variable names so a
@@ -271,6 +272,7 @@ func Load(get Lookup) (*Config, error) {
 	d.ClassifierWorkers = int(r.int64("ZT_CLASSIFIER_WORKERS", 2))
 	d.ClassifierIntraOp = int(r.int64("ZT_CLASSIFIER_INTRA_OP", 2))
 	d.ClassifierBudget = r.dur("ZT_CLASSIFIER_BUDGET", 700*time.Millisecond)
+	d.ClassifierCascadeThreshold = r.float64("ZT_CLASSIFIER_CASCADE_THRESHOLD", 0)
 
 	r.telemetry(&c.Telemetry)
 
@@ -369,6 +371,19 @@ func (r *reader) int64(key string, def int64) int64 {
 		return def
 	}
 	return n
+}
+
+func (r *reader) float64(key string, def float64) float64 {
+	v, ok := r.raw(key)
+	if !ok {
+		return def
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || f < 0 || f > 1 {
+		r.errs = append(r.errs, fmt.Errorf("%s must be a number in [0, 1], got %q", key, v))
+		return def
+	}
+	return f
 }
 
 func (r *reader) boolean(key string, def bool) bool {

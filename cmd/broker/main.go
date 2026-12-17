@@ -147,15 +147,16 @@ func run() error {
 		}
 	}()
 	stack, err := analysis.Build(analysis.Config{
-		ModelsDir:         cfg.Detect.ModelsDir,
-		ORTLibDir:         cfg.Detect.ORTLibDir,
-		ArtefactsDir:      cfg.Detect.ArtefactsDir,
-		TablesPath:        cfg.Detect.DecideTablesPath,
-		Detectors:         cfg.Detect.Detectors,
-		ClassifierWorkers: cfg.Detect.ClassifierWorkers,
-		ClassifierIntraOp: cfg.Detect.ClassifierIntraOp,
-		ClassifierBudget:  cfg.Detect.ClassifierBudget,
-		RequireClassifier: cfg.Proxy.StrictMode,
+		ModelsDir:               cfg.Detect.ModelsDir,
+		ORTLibDir:               cfg.Detect.ORTLibDir,
+		ArtefactsDir:            cfg.Detect.ArtefactsDir,
+		TablesPath:              cfg.Detect.DecideTablesPath,
+		Detectors:               cfg.Detect.Detectors,
+		ClassifierWorkers:       cfg.Detect.ClassifierWorkers,
+		ClassifierIntraOp:       cfg.Detect.ClassifierIntraOp,
+		ClassifierBudget:        cfg.Detect.ClassifierBudget,
+		ClassifierCascadeThresh: cfg.Detect.ClassifierCascadeThreshold,
+		RequireClassifier:       cfg.Proxy.StrictMode,
 	}, log)
 	if err != nil {
 		return err

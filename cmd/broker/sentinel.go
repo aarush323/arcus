@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -141,12 +142,19 @@ func runSentinel() error {
 	var detEng *detect.Engine
 	tables := decide.DefaultTables()
 	if modelsDir != "" {
+		cascadeThresh := 0.0
+		if raw := strings.TrimSpace(os.Getenv("ZT_CLASSIFIER_CASCADE_THRESHOLD")); raw != "" {
+			if f, ferr := strconv.ParseFloat(raw, 64); ferr == nil && f >= 0 && f <= 1 {
+				cascadeThresh = f
+			}
+		}
 		stack, berr := analysis.Build(analysis.Config{
-			Detectors:    splitCSV(envOr("ZT_DETECTORS", "all")),
-			ModelsDir:    modelsDir,
-			ORTLibDir:    ortDir,
-			ArtefactsDir: artDir,
-			TablesPath:   tablesPath,
+			Detectors:               splitCSV(envOr("ZT_DETECTORS", "all")),
+			ModelsDir:               modelsDir,
+			ORTLibDir:               ortDir,
+			ArtefactsDir:            artDir,
+			TablesPath:              tablesPath,
+			ClassifierCascadeThresh: cascadeThresh,
 		}, log)
 		if berr != nil {
 			log.Warn("sentinel: full ML build unavailable, using deterministic detectors", "err", berr.Error())
