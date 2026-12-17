@@ -16,7 +16,7 @@
 #
 # Optional flags:
 #   --hydrogen                  Spawn live autonomous Gemini 4 Hydrogen LLM subagents via scripts/aws-hydrogen-swarm (--aws)
-#   --hydrogen-agents N         Number of Hydrogen subagents to spawn (1..20, default: 10)
+#   --hydrogen-agents N         Number of Hydrogen subagents to spawn (1..20, default: 20)
 #   --hydrogen-model MODEL      Hydrogen model ID (default: gemini-4-hydrogen-medium)
 #
 # Optional env vars:
@@ -32,7 +32,7 @@ MODE="local"
 APPROVE_MODE="auto"
 PAUSE_ACTS=0
 RUN_HYDROGEN=0
-HYDROGEN_AGENTS="${ZT_HYDROGEN_AGENTS:-10}"
+HYDROGEN_AGENTS="${ZT_HYDROGEN_AGENTS:-20}"
 HYDROGEN_MODEL="${ZT_HYDROGEN_MODEL:-gemini-4-hydrogen-medium}"
 
 while [ $# -gt 0 ]; do
