@@ -126,8 +126,8 @@ jobs:
           STATE=$(aws ec2 describe-instances --instance-ids "$INSTANCE_ID" \
             --query 'Reservations[0].Instances[0].State.Name' --output text)
           if [ "$STATE" != "running" ]; then
-            echo "::notice::EC2 instance $INSTANCE_ID is '$STATE' (stopped to save credits); skipping VM update."
-            exit 0
+            echo "::error::EC2 instance $INSTANCE_ID is '$STATE' (expected running); start the instance before deploying."
+            exit 1
           fi
 
           PING=$(aws ssm describe-instance-information \
