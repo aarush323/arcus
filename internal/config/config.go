@@ -37,6 +37,7 @@ type Proxy struct {
 	UpstreamCertPath     string // ZT_UPSTREAM_CERT_PATH: mTLS client cert presented to upstream
 	UpstreamKeyPath      string // ZT_UPSTREAM_KEY_PATH: mTLS client private key for UpstreamCertPath
 	CallTimeout          time.Duration
+	ApproverTimeout      time.Duration // ZT_APPROVER_TIMEOUT: how long a step-up may wait for a person
 	MaxInflight          int           // ZT_MAX_INFLIGHT: upstream-bound requests in flight across all agents (THREAT_MODEL TM-31)
 	MaxInflightAgent     int           // ZT_MAX_INFLIGHT_PER_AGENT
 	MaxSessions          int           // ZT_MAX_SESSIONS: downstream Mcp-Session-Id entries (THREAT_MODEL TM-33)
@@ -171,6 +172,7 @@ func Load(get Lookup) (*Config, error) {
 		r.errs = append(r.errs, errors.New("ZT_UPSTREAM_CERT_PATH and ZT_UPSTREAM_KEY_PATH must be set together, or neither"))
 	}
 	p.CallTimeout = r.dur("ZT_CALL_TIMEOUT", 28*time.Second)
+	p.ApproverTimeout = r.dur("ZT_APPROVER_TIMEOUT", 20*time.Second)
 	p.MaxInflight = int(r.int64("ZT_MAX_INFLIGHT", 256))
 	p.MaxInflightAgent = int(r.int64("ZT_MAX_INFLIGHT_PER_AGENT", 32))
 	p.MaxSessions = int(r.int64("ZT_MAX_SESSIONS", 1024))
@@ -467,6 +469,9 @@ func (r *reader) check(c *Config) {
 	}
 	if p.CallTimeout <= 0 || p.CallTimeout > 29*time.Second {
 		r.errs = append(r.errs, errors.New("ZT_CALL_TIMEOUT must be between 1ns and 29s (the sandbox allows 30s per call)"))
+	}
+	if p.ApproverTimeout < time.Second || p.ApproverTimeout > 120*time.Second {
+		r.errs = append(r.errs, errors.New("ZT_APPROVER_TIMEOUT must be between 1s and 120s"))
 	}
 	if p.MaxInflight < 1 || p.MaxInflight > 1<<20 {
 		r.errs = append(r.errs, errors.New("ZT_MAX_INFLIGHT must be between 1 and 1048576"))

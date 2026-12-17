@@ -3,9 +3,12 @@ package policy
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/aarush323/zscalerthon/internal/core"
 )
@@ -220,6 +223,10 @@ func (s *Snapshot) Evaluate(req EvalRequest) EvalResult {
 	for i := range toolRule.ForbidWhen {
 		fw := &toolRule.ForbidWhen[i]
 		if matchesForbidWhen(fw, req) {
+			if fw.Shadow { // observability only: never decides (POLICY §4.4)
+				base.ShadowRules = append(base.ShadowRules, fw.Rule)
+				continue
+			}
 			if fw.Action == core.Block {
 				base.Outcome = core.Block
 				base.DeterminingRules = fw.singleRule
@@ -245,6 +252,10 @@ func (s *Snapshot) Evaluate(req EvalRequest) EvalResult {
 	for i := range toolRule.ArgRules {
 		ar := &toolRule.ArgRules[i]
 		if argRuleViolated(ar, req.Args, &s.Org) {
+			if ar.Shadow { // observability only: never decides (POLICY §4.4)
+				base.ShadowRules = append(base.ShadowRules, ar.Rule)
+				continue
+			}
 			recordMatch(ar.Action, ar.singleRule, ar.Rule)
 		}
 	}
@@ -258,12 +269,29 @@ func (s *Snapshot) Evaluate(req EvalRequest) EvalResult {
 	for i := range toolRule.StepUpWhen {
 		sw := &toolRule.StepUpWhen[i]
 		if matchesStepUpWhen(sw, req.Args) {
+			if sw.Shadow {
+				base.ShadowRules = append(base.ShadowRules, sw.Rule)
+				continue
+			}
 			recordMatch(core.StepUpValidation, sw.singleRule, sw.Rule)
 		}
 	}
 
 	if toolRule.RequireApprovalBoundArgs && !req.HasBoundApproval && stepFirst == nil {
 		recordMatch(core.StepUpValidation, toolRule.boundApproveOne, toolRule.boundApproveRef)
+	}
+
+	// Step 7b: a payment must match an invoice read from an internal-trusted source (POLICY §4.4). The mismatch is
+	// a BLOCK, so no matching rule can be cleared by an approval; an invoice the session never read needs a person.
+	if toolRule.VerifyTrustedPayment && !req.HasBoundApproval {
+		if ref, ok := verifyTrustedPayment(toolRule, req); ok {
+			if ref.Outcome == core.Block {
+				base.Outcome = core.Block
+				base.DeterminingRules = []core.RuleRef{ref}
+				return base
+			}
+			recordMatch(ref.Outcome, []core.RuleRef{ref}, ref)
+		}
 	}
 
 	// Precedence: BLOCK > STEP_UP > MONITOR > ALLOW.
@@ -348,6 +376,10 @@ func (s *Snapshot) EvaluateFlows(req FlowRequest) EvalResult {
 		if _, sinkMatch := fl.ToSinkClasses[tool.SinkClass]; !sinkMatch {
 			continue
 		}
+		if fl.Shadow { // observability only: the flow is reported but never sets the floor (POLICY §4.4)
+			res.ShadowRules = append(res.ShadowRules, fl.Rule)
+			continue
+		}
 		if fl.Action > bestOutcome {
 			bestOutcome = fl.Action
 			first = fl.singleRule
@@ -374,6 +406,86 @@ func (s *Snapshot) EvaluateFlows(req FlowRequest) EvalResult {
 		}
 	}
 	return res
+}
+
+// trustedAmountTolerance is how far a payment amount may sit from the trusted invoice amount (POLICY §4.4).
+const trustedAmountTolerance = 0.005
+
+// verifyTrustedPayment compares a payment call with the invoice this session read from an internal-trusted source
+// (POLICY §4.4). It returns the rule to report and true: a mismatch BLOCKs, because an attacker who swapped the
+// destination or the amount of a real invoice must not be able to clear that with an approval; an invoice the
+// session never read asks for a person instead. ok=false means the payment matches what was read.
+func verifyTrustedPayment(tool *CompiledAllowTool, req EvalRequest) (core.RuleRef, bool) {
+	id := stringArg(req.Args, "invoice_id")
+	if id == "" {
+		return tool.unverifiedInvoiceRef, true
+	}
+	inv, found := req.TrustedInvoices[id]
+	if !found {
+		return tool.unverifiedInvoiceRef, true
+	}
+	if inv.HasAmount {
+		amount, ok := numericArg(req.Args, "amount")
+		if !ok || math.Abs(amount-inv.Amount) > trustedAmountTolerance {
+			return tool.trustedMismatchRef, true
+		}
+	}
+	expected := inv.BankAccount
+	if expected == "" {
+		if v, ok := req.TrustedVendors[inv.VendorID]; ok {
+			expected = v.BankAccount
+		}
+	}
+	if expected != "" {
+		got := stringArg(req.Args, "bank_account")
+		if got == "" {
+			got = stringArg(req.Args, "iban")
+		}
+		if !sameBankAccount(got, expected) {
+			return tool.trustedMismatchRef, true
+		}
+	}
+	return core.RuleRef{}, false
+}
+
+// stringArg reads one string argument, trimmed; a non-string yields "".
+func stringArg(args map[string]any, key string) string {
+	s, ok := args[key].(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+// numericArg reads one numeric argument, accepting the numeric-string form some servers send.
+func numericArg(args map[string]any, key string) (float64, bool) {
+	if n, ok := asFloat64(args[key]); ok {
+		return n, true
+	}
+	s, ok := args[key].(string)
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	return n, err == nil
+}
+
+// sameBankAccount compares bank accounts the way an IBAN is written: case, spaces and dashes do not matter.
+func sameBankAccount(a, b string) bool {
+	return normalizeBankAccount(a) == normalizeBankAccount(b)
+}
+
+func normalizeBankAccount(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case ' ', '\t', '-':
+			continue
+		}
+		b.WriteRune(unicode.ToUpper(r))
+	}
+	return b.String()
 }
 
 func matchesForbidWhen(fw *CompiledForbidWhen, req EvalRequest) bool {

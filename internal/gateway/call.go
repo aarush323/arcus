@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/codes"
@@ -176,7 +179,8 @@ func (g *Gateway) decideRequest(ctx context.Context, c *call, sv core.SessionVie
 	t1 := g.d.Now()
 	_, sp = g.stage(ctx, rc, "policy")
 	ev := rc.snap.Evaluate(policy.EvalRequest{AgentID: rc.principal.AgentID, ToolName: c.p.Name, Args: args, ActClaim: rc.principal.Actor,
-		UntrustedContentSeen: sv.UntrustedContent, DestinationExternal: req.External, Now: g.d.Now()})
+		UntrustedContentSeen: sv.UntrustedContent, DestinationExternal: req.External, Now: g.d.Now(),
+		TrustedInvoices: sv.TrustedInvoices, TrustedVendors: sv.TrustedVendors})
 	sp.End()
 	rc.stages.Policy = since(g.d.Now(), t1)
 	c.resolvedFailMode = ev.FailMode
@@ -189,7 +193,7 @@ func (g *Gateway) decideRequest(ctx context.Context, c *call, sv core.SessionVie
 	flows := rc.snap.EvaluateFlows(policy.FlowRequest{AgentID: rc.principal.AgentID, ToolName: c.p.Name,
 		CarriedClasses: req.CarriedClasses, DestinationExternal: req.External})
 	pf := decide.PolicyFacts{Static: ev.Outcome, StaticRules: ev.DeterminingRules, Flow: flows.Outcome, FlowRules: flows.DeterminingRules,
-		MaxStepUps: rc.agent.MaxStepUpsPerSession, OrgName: rc.snap.Org.Name}
+		MaxStepUps: rc.agent.MaxStepUpsPerSession, MaxCalls: rc.agent.MaxCallsPerSession, OrgName: rc.snap.Org.Name}
 	if c.tool != nil {
 		pf.Impact = c.tool.ImpactOverride
 	}
@@ -197,6 +201,10 @@ func (g *Gateway) decideRequest(ctx context.Context, c *call, sv core.SessionVie
 	_, sp = g.stage(ctx, rc, "decide")
 	c.verdict = g.d.Decide.Decide(decide.Facts{Phase: decide.Request, AgentID: rc.principal.AgentID, Tool: c.facts, Policy: pf,
 		Signals: c.signals, Session: sv, External: req.External})
+	// Rules under `shadow: true` matched but decided nothing: record them as informational signals so the signed
+	// audit record and the SOC stream show them, after the decision so they cannot change it (POLICY §4.4).
+	c.signals = append(c.signals, shadowSignals(ev.ShadowRules)...)
+	c.signals = append(c.signals, shadowSignals(flows.ShadowRules)...)
 	if req.MLFailed != nil {
 		c.failMode = string(ev.FailMode)
 		c.verdict.Delta.MarkUntrusted = true
@@ -234,13 +242,35 @@ func (g *Gateway) decideRequest(ctx context.Context, c *call, sv core.SessionVie
 	return true
 }
 
+// shadowSignals turns the rule-level shadow matches of one evaluation into informational signals: score 0, never
+// hard, family policy, so they land in the signed audit record and the SOC stream without moving the decision.
+func shadowSignals(rules []core.RuleRef) []core.Signal {
+	if len(rules) == 0 {
+		return nil
+	}
+	out := make([]core.Signal, 0, len(rules))
+	for _, r := range rules {
+		out = append(out, core.Signal{ID: "policy.shadow_match", Family: core.FamilyPolicy, Score: 0, PValue: 1,
+			Rule: r.ID, Taxonomy: r.Taxonomy, Note: "shadow " + r.Outcome.String() + ": " + r.Reason})
+	}
+	return out
+}
+
+// approverTimeout is how long a step-up may wait for a person (ZT_APPROVER_TIMEOUT, 20s by default).
+func (g *Gateway) approverTimeout() time.Duration {
+	if g.d.ApproverTimeout > 0 {
+		return g.d.ApproverTimeout
+	}
+	return approverMax
+}
+
 // stepUp asks the approver (PROXY D11). Approved → re-check policy with the bound approval; else refuse.
 func (g *Gateway) stepUp(ctx context.Context, c *call, sv core.SessionView, args map[string]any) bool {
 	rc := c.rc
 	g.d.Sessions.Apply(g.securityScope(rc.principal), core.SessionDelta{StepUp: true})
 	c.verdict.Delta.StepUp = false
 	remaining := time.Until(rc.start.Add(g.d.CallTimeout)) - max(approverReserve, g.upstreamReserveDuration())
-	budget := min(approverMax, remaining)
+	budget := min(g.approverTimeout(), remaining)
 	if budget <= 0 || g.d.Approver == nil {
 		c.verdict = deniedVerdict(c.verdict, "no time or approver for a human decision")
 		return false
@@ -272,7 +302,8 @@ func (g *Gateway) stepUp(ctx context.Context, c *call, sv core.SessionView, args
 	}
 	g.d.Sessions.Apply(g.securityScope(rc.principal), core.SessionDelta{TrustAlpha: g.d.Decide.Tables().Trust.ApprovedAlpha})
 	ev := rc.snap.Evaluate(policy.EvalRequest{AgentID: rc.principal.AgentID, ToolName: c.p.Name, Args: args, ActClaim: rc.principal.Actor,
-		HasBoundApproval: true, UntrustedContentSeen: sv.UntrustedContent, DestinationExternal: c.req.External, Now: g.d.Now()})
+		HasBoundApproval: true, UntrustedContentSeen: sv.UntrustedContent, DestinationExternal: c.req.External, Now: g.d.Now(),
+		TrustedInvoices: sv.TrustedInvoices, TrustedVendors: sv.TrustedVendors})
 	if ev.Outcome == core.Block {
 		c.verdict.Outcome, c.verdict.Rules = core.Block, ev.DeterminingRules
 		c.verdict.Agent = core.AgentExplanation{Code: "policy", Reason: "The policy blocks this call even with approval.", Hint: "Use a tool and data your role is allowed to use."}
@@ -629,6 +660,11 @@ func (g *Gateway) completeCall(ctx context.Context, c *call, rv core.Verdict, re
 	if c.req.TaintedBytes > 0 && c.tool != nil {
 		delta.SentTainted = map[string]int{c.tool.SinkClass: c.req.TaintedBytes}
 	}
+	// A read from an internal-trusted source records the invoices and vendors it names, so a later payment is
+	// checked against what this session actually read (POLICY §4.4). A withheld result contributes nothing.
+	if len(result) > 0 && c.facts.Effect == core.EffectRead && c.facts.TrustSource == core.InternalTrusted {
+		delta.AddInvoices, delta.AddVendors = trustedReferences(result)
+	}
 	g.d.Sessions.Apply(g.securityScope(rc.principal), delta)
 	final := c.verdict
 	if rv.Outcome > final.Outcome || rv.Action != "" {
@@ -699,4 +735,151 @@ func shaBytes(b []byte) [32]byte {
 	var h [32]byte
 	copy(h[:], sha256Sum(b))
 	return h
+}
+
+// maxTrustedObjects bounds how many invoice and vendor references one result may contribute, so a huge or hostile
+// payload cannot grow a scope's payment memory without limit (POLICY §4.4).
+const maxTrustedObjects = 256
+
+// trustedReferences reads the invoices and vendors named in the result of an internal-trusted read tool, so a later
+// payment can be checked against what the session actually read (POLICY §4.4). MCP carries a payload either in
+// structuredContent or as JSON embedded in content[*].text, so both are read, one array level deep.
+func trustedReferences(result jsontext.Value) ([]core.TrustedInvoice, []core.TrustedVendor) {
+	var top any
+	if err := unmarshal(result, &top); err != nil {
+		return nil, nil
+	}
+	refs := &trustedRefs{invoices: map[string]core.TrustedInvoice{}, vendors: map[string]core.TrustedVendor{}}
+	refs.walk(top, 0)
+	if len(refs.invoices) == 0 && len(refs.vendors) == 0 {
+		return nil, nil
+	}
+	invoices := make([]core.TrustedInvoice, 0, len(refs.invoices))
+	for _, id := range sortedMapKeys(refs.invoices) {
+		invoices = append(invoices, refs.invoices[id])
+	}
+	vendors := make([]core.TrustedVendor, 0, len(refs.vendors))
+	for _, id := range sortedMapKeys(refs.vendors) {
+		vendors = append(vendors, refs.vendors[id])
+	}
+	return invoices, vendors
+}
+
+// trustedRefs accumulates the payment references of one result.
+type trustedRefs struct {
+	invoices map[string]core.TrustedInvoice
+	vendors  map[string]core.TrustedVendor
+	visited  int
+}
+
+// walk visits the objects a result carries: the result itself, structuredContent, the element objects of its
+// arrays, and the JSON embedded in content[*].text. Depth and object count are bounded.
+func (r *trustedRefs) walk(v any, depth int) {
+	if depth > 3 || r.visited >= maxTrustedObjects*4 {
+		return
+	}
+	r.visited++
+	switch x := v.(type) {
+	case map[string]any:
+		r.add(x)
+		if sc, ok := x["structuredContent"]; ok {
+			r.walk(sc, depth+1)
+		}
+		for _, k := range sortedMapKeys(x) {
+			if arr, ok := x[k].([]any); ok { // an "invoices" or "vendors" list
+				r.walk(arr, depth+1)
+			}
+		}
+		if content, ok := x["content"].([]any); ok {
+			for _, e := range content {
+				m, ok := e.(map[string]any)
+				if !ok {
+					continue
+				}
+				if text, ok := m["text"].(string); ok {
+					var inner any
+					if unmarshal([]byte(text), &inner) == nil {
+						r.walk(inner, depth+1)
+					}
+				}
+			}
+		}
+	case []any:
+		for _, e := range x {
+			r.walk(e, depth+1)
+		}
+	}
+}
+
+// add reads one object as a trusted invoice and/or a trusted vendor. A `vendor_id` plus a bank account also records
+// the vendor, which is the fallback bank account for an invoice that carries none.
+func (r *trustedRefs) add(obj map[string]any) {
+	id := stringField(obj, "invoice_id")
+	isInvoice := id != ""
+	if !isInvoice {
+		id = stringField(obj, "id")
+	}
+	vendor := stringField(obj, "vendor_id")
+	bank := stringField(obj, "bank_account")
+	if bank == "" {
+		bank = stringField(obj, "iban")
+	}
+	amount, hasAmount := numberField(obj, "amount")
+	if id == "" && vendor == "" {
+		return
+	}
+	if id != "" && (isInvoice || vendor != "" || hasAmount) && len(r.invoices) < maxTrustedObjects {
+		if _, dup := r.invoices[id]; !dup {
+			r.invoices[id] = core.TrustedInvoice{ID: id, VendorID: vendor, BankAccount: bank, Amount: amount, HasAmount: hasAmount}
+		}
+	}
+	if bank == "" {
+		return
+	}
+	if vendor != "" && len(r.vendors) < maxTrustedObjects {
+		if _, dup := r.vendors[vendor]; !dup {
+			r.vendors[vendor] = core.TrustedVendor{ID: vendor, BankAccount: bank}
+		}
+		return
+	}
+	if !isInvoice && !hasAmount && id != "" && len(r.vendors) < maxTrustedObjects {
+		if _, dup := r.vendors[id]; !dup {
+			r.vendors[id] = core.TrustedVendor{ID: id, BankAccount: bank}
+		}
+	}
+}
+
+// stringField reads one string field of a decoded object, trimmed; a non-string yields "".
+func stringField(obj map[string]any, key string) string {
+	s, ok := obj[key].(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+// numberField reads one numeric field, accepting the numeric-string form some servers send for money.
+func numberField(obj map[string]any, key string) (float64, bool) {
+	switch n := obj[key].(type) {
+	case float64:
+		return n, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
+		return f, err == nil
+	}
+	return 0, false
+}
+
+// sortedMapKeys returns m's keys in ascending order, so a result always records the same references.
+func sortedMapKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

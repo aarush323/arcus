@@ -483,6 +483,7 @@ agents:
       - tool: create_payment
         id: "finance.allow.create_payment"
         require_approval_bound_args: true
+        verify_trusted_payment: true
         rate_limit: { per_minute: 3, burst: 2 }
         arg_rules:
           - id: "finance.arg.payment_invoice_id"

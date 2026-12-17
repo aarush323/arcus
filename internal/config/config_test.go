@@ -355,3 +355,26 @@ func TestStrictModeAndOTLPHTTPS(t *testing.T) {
 		t.Error("accepted non-loopback plaintext OTLP endpoint")
 	}
 }
+
+// TestApproverTimeoutSetting (ZT_APPROVER_TIMEOUT): the step-up wait defaults to 20s for live 2-person demos and is
+// bounded so a broker can never hold a call open for a person indefinitely.
+func TestApproverTimeoutSetting(t *testing.T) {
+	m := minimal()
+	c, err := Load(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Proxy.ApproverTimeout != 20*time.Second {
+		t.Fatalf("ZT_APPROVER_TIMEOUT default = %s, want 20s", c.Proxy.ApproverTimeout)
+	}
+	m["ZT_APPROVER_TIMEOUT"] = "45s"
+	if c, err = Load(env(m)); err != nil || c.Proxy.ApproverTimeout != 45*time.Second {
+		t.Fatalf("ZT_APPROVER_TIMEOUT=45s: %v (%s)", err, c.Proxy.ApproverTimeout)
+	}
+	for _, bad := range []string{"500ms", "121s"} {
+		m["ZT_APPROVER_TIMEOUT"] = bad
+		if _, err := Load(env(m)); err == nil || !strings.Contains(err.Error(), "ZT_APPROVER_TIMEOUT") {
+			t.Fatalf("ZT_APPROVER_TIMEOUT=%s was accepted: %v", bad, err)
+		}
+	}
+}

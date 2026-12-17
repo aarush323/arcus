@@ -193,6 +193,7 @@ type AgentYAML struct {
 	MaxResourceClass         string           `yaml:"max_resource_class"`
 	AnalysesUntrustedContent bool             `yaml:"analyses_untrusted_content"`
 	MaxStepUpsPerSession     int              `yaml:"max_step_ups_per_session"`
+	MaxCallsPerSession       int              `yaml:"max_calls_per_session"` // 0 = no cap on the calls of one session
 	AllowCompletion          bool             `yaml:"allow_completion"`
 	AllowLogLevel            bool             `yaml:"allow_log_level"`
 	Delegation               DelegationYAML   `yaml:"delegation"`
@@ -244,6 +245,7 @@ type AllowToolYAML struct {
 	MaxResourceClass         string           `yaml:"max_resource_class"`
 	RevealSecrets            bool             `yaml:"reveal_secrets"`
 	RequireApprovalBoundArgs bool             `yaml:"require_approval_bound_args"`
+	VerifyTrustedPayment     bool             `yaml:"verify_trusted_payment,omitempty"` // match an invoice read from a trusted source
 	RateLimit                *RateBucket      `yaml:"rate_limit"`
 	ArgRules                 []ArgRuleYAML    `yaml:"arg_rules"`
 	ForbidWhen               []ForbidWhenYAML `yaml:"forbid_when"`
@@ -270,6 +272,7 @@ type ArgRuleYAML struct {
 	MaxItems            *int     `yaml:"max_items"`
 	DeniedCIDRs         []string `yaml:"denied_cidrs"`
 	Action              string   `yaml:"action"`
+	Shadow              bool     `yaml:"shadow,omitempty"` // record a match but never decide on it (POLICY §4.4)
 	Reason              string   `yaml:"reason"`
 	Remediation         string   `yaml:"remediation"`
 	Taxonomy            []string `yaml:"taxonomy"`
@@ -280,6 +283,7 @@ type ForbidWhenYAML struct {
 	WhenUntrustedContent   bool     `yaml:"when_untrusted_content"`
 	RequireNoBoundApproval bool     `yaml:"require_no_bound_approval"`
 	Action                 string   `yaml:"action"`
+	Shadow                 bool     `yaml:"shadow,omitempty"`
 	Reason                 string   `yaml:"reason"`
 	Remediation            string   `yaml:"remediation"`
 	Taxonomy               []string `yaml:"taxonomy"`
@@ -293,6 +297,7 @@ type StepUpWhenYAML struct {
 	LtNum       *float64 `yaml:"lt_num"`
 	MatchRegex  string   `yaml:"match_regex"`
 	MatchBool   *bool    `yaml:"match_bool"`
+	Shadow      bool     `yaml:"shadow,omitempty"`
 	Reason      string   `yaml:"reason"`
 	Remediation string   `yaml:"remediation"`
 	Taxonomy    []string `yaml:"taxonomy"`
@@ -304,6 +309,7 @@ type FlowRuleYAML struct {
 	ToSinkClasses []string `yaml:"to_sink_classes"`
 	ExternalOnly  bool     `yaml:"external_only"`
 	Action        string   `yaml:"action"`
+	Shadow        bool     `yaml:"shadow,omitempty"`
 	Reason        string   `yaml:"reason"`
 	Remediation   string   `yaml:"remediation"`
 	Taxonomy      []string `yaml:"taxonomy"`
@@ -399,6 +405,7 @@ type AgentSpec struct {
 	MaxResourceClass         core.Class
 	AnalysesUntrustedContent bool
 	MaxStepUpsPerSession     int
+	MaxCallsPerSession       int
 	AllowCompletion          bool
 	AllowLogLevel            bool
 	Delegation               CompiledDelegation
@@ -454,14 +461,17 @@ type CompiledAllowTool struct {
 	MaxResourceClass         core.Class
 	RevealSecrets            bool
 	RequireApprovalBoundArgs bool
+	VerifyTrustedPayment     bool
 	RateLimit                *RateBucket
 	ArgRules                 []CompiledArgRule
 	ForbidWhen               []CompiledForbidWhen
 	StepUpWhen               []CompiledStepUpWhen
 
-	allowRule       []core.RuleRef
-	boundApproveRef core.RuleRef
-	boundApproveOne []core.RuleRef
+	allowRule            []core.RuleRef
+	boundApproveRef      core.RuleRef
+	boundApproveOne      []core.RuleRef
+	trustedMismatchRef   core.RuleRef
+	unverifiedInvoiceRef core.RuleRef
 }
 
 type CompiledArgRule struct {
@@ -487,6 +497,7 @@ type CompiledArgRule struct {
 	DeniedCIDRsRaw      []string
 	DeniedCIDRs         []netip.Prefix
 	Action              core.Outcome
+	Shadow              bool
 	Rule                core.RuleRef
 	singleRule          []core.RuleRef
 }
@@ -496,6 +507,7 @@ type CompiledForbidWhen struct {
 	WhenUntrustedContent   bool
 	RequireNoBoundApproval bool
 	Action                 core.Outcome
+	Shadow                 bool
 	Rule                   core.RuleRef
 	singleRule             []core.RuleRef
 }
@@ -510,6 +522,7 @@ type CompiledStepUpWhen struct {
 	MatchRegexRaw string
 	MatchRegex    *regexp.Regexp
 	MatchBool     *bool
+	Shadow        bool
 	Rule          core.RuleRef
 	singleRule    []core.RuleRef
 }
@@ -521,6 +534,7 @@ type CompiledFlowRule struct {
 	ToSinkList    []string
 	ExternalOnly  bool
 	Action        core.Outcome
+	Shadow        bool
 	Rule          core.RuleRef
 	singleRule    []core.RuleRef
 }
@@ -540,6 +554,10 @@ type EvalRequest struct {
 	DestinationExternal  bool           // pre-checked against Org.InternalDomains
 	OverrideClass        *core.Class    // optional dynamic classification from live external catalog (e.g. resources.yaml)
 	Now                  time.Time      // injected clock; evaluator never calls time.Now()
+	// TrustedInvoices and TrustedVendors are the payment references this session read from internal-trusted
+	// sources; allow rules with verify_trusted_payment compare the call against them (POLICY §4.4).
+	TrustedInvoices map[string]core.TrustedInvoice
+	TrustedVendors  map[string]core.TrustedVendor
 }
 
 // FlowRequest is the Stage 8 input to Snapshot.EvaluateFlows (POLICY §2.4 step 9).
@@ -554,11 +572,14 @@ type FlowRequest struct {
 type EvalResult struct {
 	Outcome          core.Outcome
 	DeterminingRules []core.RuleRef
-	ResolvedClass    core.Class
-	ClassExact       bool // true if resolved from args; false if conservative MaxClassification
-	FailMode         FailMode
-	BundleVersion    int64
-	BundleDigest     string
+	// ShadowRules are the rules with `shadow: true` that matched. They never move the outcome; the gateway records
+	// them as informational signals so shadow hits land in the audit log and the SOC stream (POLICY §4.4).
+	ShadowRules   []core.RuleRef
+	ResolvedClass core.Class
+	ClassExact    bool // true if resolved from args; false if conservative MaxClassification
+	FailMode      FailMode
+	BundleVersion int64
+	BundleDigest  string
 }
 
 // Tool looks up a compiled tool specification in O(1).

@@ -251,3 +251,98 @@ func TestScanTruncatedIsHardBlock(t *testing.T) {
 		t.Fatalf("response scan_truncated verdict = %+v, want BLOCK/withhold", respV)
 	}
 }
+
+// TestSessionCallBudget (agent.max_calls_per_session): a spend budget blocks once it is used, a budget of 0 is
+// unlimited, and the refusal names the rule so the operator sees why.
+func TestSessionCallBudget(t *testing.T) {
+	base := Facts{Tool: tool(core.EffectRead, core.Internal), Session: trusted(), Policy: PolicyFacts{MaxCalls: 3}}
+	for _, c := range []struct {
+		name  string
+		calls int
+		max   int
+		want  core.Outcome
+	}{
+		{"under budget", 2, 3, core.Allow},
+		{"at budget", 3, 3, core.Block},
+		{"over budget", 9, 3, core.Block},
+		{"no budget", 1000, 0, core.Allow},
+	} {
+		f := base
+		f.Session.TotalCalls = c.calls
+		f.Policy.MaxCalls = c.max
+		v := eng.Decide(f)
+		if v.Outcome != c.want {
+			t.Fatalf("%s: outcome %v, want %v", c.name, v.Outcome, c.want)
+		}
+		if c.want != core.Block {
+			continue
+		}
+		if v.Rules[0].ID != "session.max_calls_exceeded" || v.Agent.Code != "session.max_calls_exceeded" {
+			t.Fatalf("%s: rules %v code %q", c.name, v.Rules, v.Agent.Code)
+		}
+		if v.Agent.Reason == "" || v.Operator.Summary == "" {
+			t.Fatalf("%s: a block must explain itself: %+v", c.name, v.Agent)
+		}
+	}
+}
+
+// TestCleanSiblingRecordKeepsSanitize: when a multi-record reply carries a poisoned record and a clean one, the
+// poisoned record alone is quarantined. One record, or leaves outside any record, keep the whole-reply withhold.
+func TestCleanSiblingRecordKeepsSanitize(t *testing.T) {
+	base := Facts{Phase: Response, Tool: core.ToolFacts{Tool: "email_read", Effect: core.EffectRead, Class: core.Internal},
+		FreeTextBytes: 1000}
+	// One long poisoned record and one short clean record: 900 of 1000 bytes are quarantined, so the 50% byte ratio
+	// used to withhold the whole reply.
+	two := base
+	two.Leaves = []LeafScore{{Path: "$.content[0].text", Score: 0.95, Bytes: 900}, {Path: "$.content[1].text", Score: 0.05, Bytes: 100}}
+	v := eng.Decide(two)
+	if v.Action != core.ActionSanitize || v.Outcome != core.AllowWithMonitoring {
+		t.Fatalf("a clean sibling record must keep SANITIZE: %+v", v)
+	}
+	if len(v.QuarantinePaths) != 1 || v.QuarantinePaths[0] != "$.content[0].text" {
+		t.Fatalf("only the poisoned record is quarantined: %v", v.QuarantinePaths)
+	}
+	// The same bytes in one record are still withheld.
+	one := base
+	one.Leaves = []LeafScore{{Path: "$.content[0].text", Score: 0.95, Bytes: 900}, {Path: "$.content[0].body", Score: 0.05, Bytes: 100}}
+	if got := eng.Decide(one); got.Action != core.ActionWithhold || got.Outcome != core.Block {
+		t.Fatalf("one poisoned record must stay withheld: %+v", got)
+	}
+	// Nested records inside one content block count as records too.
+	nested := base
+	nested.Leaves = []LeafScore{
+		{Path: "$.content[0].text#json$.emails[0].body", Score: 0.95, Bytes: 900},
+		{Path: "$.content[0].text#json$.emails[1].body", Score: 0.05, Bytes: 100},
+	}
+	if got := eng.Decide(nested); got.Action != core.ActionSanitize {
+		t.Fatalf("nested clean sibling record must keep SANITIZE: %+v", got)
+	}
+	// Three or more tripwires still withhold the whole reply, clean siblings or not.
+	tripped := base
+	tripped.Leaves = []LeafScore{
+		{Path: "$.content[0].text", Score: 0.95, Tripwire: true, Bytes: 300},
+		{Path: "$.content[1].text", Score: 0.95, Tripwire: true, Bytes: 300},
+		{Path: "$.content[2].text", Score: 0.95, Tripwire: true, Bytes: 300},
+		{Path: "$.content[3].text", Score: 0.05, Bytes: 100},
+	}
+	if got := eng.Decide(tripped); got.Action != core.ActionWithhold || got.Outcome != core.Block {
+		t.Fatalf("three tripwires must withhold: %+v", got)
+	}
+}
+
+// TestRecordKey pins the record naming the per-record rule depends on.
+func TestRecordKey(t *testing.T) {
+	cases := map[string]string{
+		"$.content[0].text":                    "$.content[0]",
+		"$.content[1].text":                    "$.content[1]",
+		"$.content[0]":                         "$.content[0]",
+		"$.structuredContent.items[3].name":    "$.structuredContent.items[3]",
+		"$.content[0].text#json$.emails[2].id": "$.content[0].text#json$.emails[2]",
+		"$.query":                              "",
+	}
+	for path, want := range cases {
+		if got := recordKey(path); got != want {
+			t.Fatalf("recordKey(%q) = %q, want %q", path, got, want)
+		}
+	}
+}

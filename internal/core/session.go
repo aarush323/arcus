@@ -42,8 +42,10 @@ type SessionView struct {
 	UntrustedContent bool
 	Trust            Trust
 	StepUps          int
-	Taint            TaintIndex // never nil; an empty index when there is no taint
-	RecentCalls      []RecentCall
+	// TotalCalls counts the calls already applied to this scope (agent.max_calls_per_session).
+	TotalCalls  int
+	Taint       TaintIndex // never nil; an empty index when there is no taint
+	RecentCalls []RecentCall
 	// FlaggedDestinations are external domains and hosts named inside content the broker quarantined as an
 	// injection (or in a poisoned tool definition): sending to one is acting on the injection (DETECT §6).
 	FlaggedDestinations []string
@@ -53,6 +55,25 @@ type SessionView struct {
 	UntrustedMentions []string
 	Addressing        []string
 	UntrustedValues   map[[32]byte]bool
+	// TrustedInvoices and TrustedVendors are the payment references read from internal-trusted sources in this
+	// scope (POLICY §4.4): a payment must match one of them before it can run without a human step-up.
+	TrustedInvoices map[string]TrustedInvoice
+	TrustedVendors  map[string]TrustedVendor
+}
+
+// TrustedInvoice is one invoice read from an internal-trusted source, keyed by invoice ID in SessionView.
+type TrustedInvoice struct {
+	ID          string
+	VendorID    string
+	BankAccount string
+	Amount      float64
+	HasAmount   bool
+}
+
+// TrustedVendor is one vendor's bank account on file, read from an internal-trusted source.
+type TrustedVendor struct {
+	ID          string
+	BankAccount string
 }
 
 // RecentCall is one entry of the last-calls window used by the abuse detectors.
@@ -75,6 +96,9 @@ type SessionDelta struct {
 	Call          *RecentCall
 	FlagDests     []string // FlaggedDestinations to add
 	Provenance    *Provenance
+	// AddInvoices and AddVendors are payment references to remember for this scope (POLICY §4.4).
+	AddInvoices []TrustedInvoice
+	AddVendors  []TrustedVendor
 }
 
 // Provenance is what one untrusted result adds to the scope's untrusted-provenance sets.

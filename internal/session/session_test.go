@@ -2,6 +2,7 @@ package session
 
 import (
 	"crypto/sha256"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -223,5 +224,50 @@ func TestConcurrentUse(t *testing.T) {
 	wg.Wait()
 	if n := len(s.View(core.Scope{AgentID: "finance", Key: "a"}).RecentCalls); n != MaxRecent {
 		t.Fatalf("recent window %d", n)
+	}
+}
+
+// TestCallBudgetAndTrustedReferences: every applied call counts towards the agent's session call budget, and the
+// invoices and vendors read from internal-trusted sources are remembered per scope with a cap.
+func TestCallBudgetAndTrustedReferences(t *testing.T) {
+	s, _ := newStore()
+	if got := s.View(scope).TotalCalls; got != 0 {
+		t.Fatalf("a fresh scope has made %d calls", got)
+	}
+	call := core.RecentCall{Tool: "inv_read", Outcome: core.Allow}
+	for range 3 {
+		s.Apply(scope, core.SessionDelta{Call: &call})
+	}
+	if got := s.View(scope).TotalCalls; got != 3 {
+		t.Fatalf("TotalCalls = %d, want 3", got)
+	}
+	s.Apply(scope, core.SessionDelta{CleanCall: true, StepUp: true}) // not a call: the budget must not move
+	if got := s.View(scope).TotalCalls; got != 3 {
+		t.Fatalf("TotalCalls = %d after a call-less delta, want 3", got)
+	}
+
+	s.Apply(scope, core.SessionDelta{
+		AddInvoices: []core.TrustedInvoice{{ID: "INV-1001", VendorID: "V-7", BankAccount: "GB33BUKB20201555555555", Amount: 250, HasAmount: true}},
+		AddVendors:  []core.TrustedVendor{{ID: "V-7", BankAccount: "GB33BUKB20201555555555"}},
+	})
+	v := s.View(scope)
+	if inv, ok := v.TrustedInvoices["INV-1001"]; !ok || inv.Amount != 250 || !inv.HasAmount || inv.VendorID != "V-7" {
+		t.Fatalf("trusted invoice not stored: %+v", v.TrustedInvoices)
+	}
+	if vendor, ok := v.TrustedVendors["V-7"]; !ok || vendor.BankAccount != "GB33BUKB20201555555555" {
+		t.Fatalf("trusted vendor not stored: %+v", v.TrustedVendors)
+	}
+	other := core.Scope{AgentID: "finance", Key: "task-2"}
+	if len(s.View(other).TrustedInvoices) != 0 || len(s.View(other).TrustedVendors) != 0 {
+		t.Fatal("trusted references must not leak across scopes")
+	}
+
+	many := make([]core.TrustedInvoice, 0, MaxTrustedRefs+10)
+	for i := range MaxTrustedRefs + 10 {
+		many = append(many, core.TrustedInvoice{ID: fmt.Sprintf("INV-%d", i)})
+	}
+	s.Apply(other, core.SessionDelta{AddInvoices: many})
+	if got := len(s.View(other).TrustedInvoices); got != MaxTrustedRefs {
+		t.Fatalf("trusted invoice map grew to %d, want the %d cap", got, MaxTrustedRefs)
 	}
 }

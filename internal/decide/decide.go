@@ -1,6 +1,7 @@
 package decide
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -23,6 +24,7 @@ type PolicyFacts struct {
 	Flow         core.Outcome   // EvaluateFlows (step 9) on the classes the content carries
 	FlowRules    []core.RuleRef // determining rules of EvaluateFlows
 	MaxStepUps   int            // agent.max_step_ups_per_session (0 = no cap)
+	MaxCalls     int            // agent.max_calls_per_session (0 = no cap)
 	RevealSecret bool           // allow-rule reveal_secrets for this tool (response phase)
 	Impact       float64        // tool impact_override (0 = use the table)
 	OrgName      string         // org.name display name for agent-facing text ("" = neutral wording)
@@ -103,6 +105,13 @@ func (e *Engine) request(f Facts) core.Verdict {
 		e.finish(&v, f, "flow")
 		return v
 	}
+	// Row 1c: the agent's per-session call budget is spent.
+	if f.Policy.MaxCalls > 0 && f.Session.TotalCalls >= f.Policy.MaxCalls {
+		v.Outcome = core.Block
+		v.Rules = append(v.Rules, maxCallsRule(f.Policy.MaxCalls))
+		e.finish(&v, f, "session")
+		return v
+	}
 	// Row 2: Hard signals.
 	if s, ok := e.hardBlock(f); ok {
 		v.Outcome = core.Block
@@ -140,6 +149,18 @@ func (e *Engine) request(f Facts) core.Verdict {
 	v.Outcome = out
 	e.finish(&v, f, "scored")
 	return v
+}
+
+// maxCallsRule is the rule reported when an agent has spent its whole call budget for the session
+// (agent.max_calls_per_session).
+func maxCallsRule(maxCalls int) core.RuleRef {
+	return core.RuleRef{
+		ID:          "session.max_calls_exceeded",
+		Outcome:     core.Block,
+		Reason:      fmt.Sprintf("The session call budget for this agent is spent (max %d).", maxCalls),
+		Remediation: "Finish the task with the results you already have, or start a new session with a fresh budget.",
+		Taxonomy:    []string{"OWASP-LLM10", "OWASP-ASI02"},
+	}
 }
 
 // hardBlock implements DECISIONS §2 row 2.
@@ -296,7 +317,10 @@ func (e *Engine) response(f Facts) core.Verdict {
 	}
 	v.Risk = maxScore
 	switch {
-	case tripLeaves >= 3 || (f.FreeTextBytes > 0 && quarBytes*2 >= f.FreeTextBytes && len(v.QuarantinePaths) > 0):
+	case tripLeaves >= 3:
+		v.Outcome, v.Action, v.QuarantinePaths = core.Block, core.ActionWithhold, nil
+	case f.FreeTextBytes > 0 && quarBytes*2 >= f.FreeTextBytes && len(v.QuarantinePaths) > 0 &&
+		!hasCleanSiblingRecord(f.Leaves, v.QuarantinePaths):
 		v.Outcome, v.Action, v.QuarantinePaths = core.Block, core.ActionWithhold, nil
 	case len(v.QuarantinePaths) > 0:
 		v.Outcome, v.Action = core.AllowWithMonitoring, core.ActionSanitize
@@ -322,6 +346,51 @@ func (e *Engine) response(f Facts) core.Verdict {
 	normalise(v.Contributions)
 	e.finish(&v, f, "response")
 	return v
+}
+
+// hasCleanSiblingRecord reports whether a multi-record result holds at least one record with no quarantined leaf,
+// so the poisoned records can be removed field by field instead of withholding the whole reply. A result whose
+// leaves sit in one record, or outside any record, keeps the whole-reply withhold rule: only a clean sibling record
+// is worth delivering (DETECT §5, TM-06).
+func hasCleanSiblingRecord(leaves []LeafScore, quarPaths []string) bool {
+	quarantined := make(map[string]struct{}, len(quarPaths))
+	for _, p := range quarPaths {
+		quarantined[p] = struct{}{}
+	}
+	records := make(map[string]struct{}, len(leaves))
+	dirty := make(map[string]struct{}, len(quarPaths))
+	for _, l := range leaves {
+		rec := recordKey(l.Path)
+		if rec == "" {
+			continue
+		}
+		records[rec] = struct{}{}
+		if _, bad := quarantined[l.Path]; bad {
+			dirty[rec] = struct{}{}
+		}
+	}
+	return len(records) >= 2 && len(dirty) < len(records)
+}
+
+// recordKey names the record a leaf path belongs to: the path up to and including its last array element, so
+// `$.content[0].text` names `$.content[0]` while `$.content[0].text#json$.emails[1].body` names
+// `$.content[0].text#json$.emails[1]`. A leaf outside any array names no record ("").
+func recordKey(path string) string {
+	key := ""
+	for i := 0; i < len(path); i++ {
+		if path[i] != '[' {
+			continue
+		}
+		j := i + 1
+		for j < len(path) && path[j] >= '0' && path[j] <= '9' {
+			j++
+		}
+		if j > i+1 && j < len(path) && path[j] == ']' {
+			key = path[:j+1]
+			i = j
+		}
+	}
+	return key
 }
 
 func normalise(parts []core.Contribution) {

@@ -116,6 +116,8 @@ type Deps struct {
 	// TM-33, PROXY D15); 0 means 1024, 16 and 30 minutes.
 	MaxSessions, MaxSessionsPerPrincipal int
 	SessionIdleTTL                       time.Duration
+	// ApproverTimeout is how long the broker waits for a person at a step-up (ZT_APPROVER_TIMEOUT); 0 means 20s.
+	ApproverTimeout time.Duration
 	// UpstreamLabel is the broker's name for the tool server, used as the `server` of a signed `pins:` entry and in
 	// the audit records (THREAT_MODEL TM-25 cross-server pins). Default "upstream".
 	UpstreamLabel string

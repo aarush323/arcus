@@ -15,6 +15,9 @@ const (
 	FamilyIntegrity    Family = "integrity"
 	FamilyEvasion      Family = "evasion"
 	FamilyAvailability Family = "availability"
+	// FamilyPolicy carries informational policy signals: a rule that ran in shadow mode matched, but it never
+	// moves the decision (POLICY §4.4).
+	FamilyPolicy Family = "policy"
 )
 
 // Span locates evidence inside a field without carrying the matched value (DETECT §2).

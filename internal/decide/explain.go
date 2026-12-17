@@ -100,7 +100,7 @@ func agentText(v *core.Verdict, f Facts, cause string, fam core.Family) core.Age
 		}
 		return core.AgentExplanation{Code: code(v), Reason: reason, Hint: "Wait for approval, or choose a lower-risk way to finish the task."}
 	}
-	if cause == "policy" || cause == "flow" {
+	if cause == "policy" || cause == "flow" || cause == "session" {
 		if r := firstRule(v.Rules, core.Block); r != nil {
 			hint := r.Remediation
 			if hint == "" {

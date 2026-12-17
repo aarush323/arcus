@@ -22,6 +22,7 @@ const (
 	MaxRecent       = 50
 	MaxFlaggedDests = 256 // external domains/hosts named in quarantined content
 	MaxProvenance   = 512 // untrusted-provenance addresses per set
+	MaxTrustedRefs  = 256 // trusted invoices and vendors remembered per scope (POLICY §4.4)
 	GainWindow      = 10 * time.Minute
 	MaxGainPerWin   = 0.05
 	// DefaultMaxScopes bounds the per-scope state map (normal and Sentinel modes).
@@ -69,6 +70,7 @@ type state struct {
 	winStart     time.Time
 	winStartTrst float64
 	stepUps      int
+	calls        int
 	values       map[[32]byte]core.Class
 	fps          map[uint64]fpEntry
 	vectors      []vec
@@ -78,6 +80,8 @@ type state struct {
 	mentions     map[string]bool
 	addressing   map[string]bool
 	untrustedVal map[[32]byte]bool
+	invoices     map[string]core.TrustedInvoice
+	vendors      map[string]core.TrustedVendor
 }
 
 // New returns an empty store.
@@ -197,13 +201,15 @@ func (s *Store) View(scope core.Scope) core.SessionView {
 	defer s.mu.Unlock()
 	st := s.get(scope)
 	return core.SessionView{
-		Scope: scope, UntrustedContent: st.untrusted, Trust: st.trust, StepUps: st.stepUps,
+		Scope: scope, UntrustedContent: st.untrusted, Trust: st.trust, StepUps: st.stepUps, TotalCalls: st.calls,
 		Taint:               &index{store: s, scope: scope},
 		RecentCalls:         append([]core.RecentCall(nil), st.recent...),
 		FlaggedDestinations: append([]string(nil), st.flagged...),
 		UntrustedMentions:   keys(st.mentions),
 		Addressing:          keys(st.addressing),
 		UntrustedValues:     maps.Clone(st.untrustedVal),
+		TrustedInvoices:     maps.Clone(st.invoices),
+		TrustedVendors:      maps.Clone(st.vendors),
 	}
 }
 
@@ -253,10 +259,35 @@ func (s *Store) Apply(scope core.Scope, d core.SessionDelta) {
 		}
 	}
 	if d.Call != nil {
+		st.calls++
 		st.recent = append(st.recent, *d.Call)
 		if len(st.recent) > MaxRecent {
 			st.recent = st.recent[len(st.recent)-MaxRecent:]
 		}
+	}
+	for _, inv := range d.AddInvoices {
+		if inv.ID == "" {
+			continue
+		}
+		if st.invoices == nil {
+			st.invoices = make(map[string]core.TrustedInvoice, len(d.AddInvoices))
+		}
+		if _, ok := st.invoices[inv.ID]; !ok && len(st.invoices) >= MaxTrustedRefs {
+			continue
+		}
+		st.invoices[inv.ID] = inv
+	}
+	for _, v := range d.AddVendors {
+		if v.ID == "" {
+			continue
+		}
+		if st.vendors == nil {
+			st.vendors = make(map[string]core.TrustedVendor, len(d.AddVendors))
+		}
+		if _, ok := st.vendors[v.ID]; !ok && len(st.vendors) >= MaxTrustedRefs {
+			continue
+		}
+		st.vendors[v.ID] = v
 	}
 }
 

@@ -247,6 +247,9 @@ func Lint(b *Bundle) []LintFinding {
 		if errAgentMax != nil {
 			add("SCHEMA", ap+".max_resource_class", "%v", errAgentMax)
 		}
+		if ag.MaxCallsPerSession < 0 {
+			add("SCHEMA", ap+".max_calls_per_session", "must be >= 0 (0 means no cap), got %d", ag.MaxCallsPerSession)
+		}
 
 		if ag.TimeWindow != nil {
 			twp := ap + ".time_window"
@@ -673,6 +676,7 @@ func Compile(b *Bundle, digest, signerKeyID string, loadedAt time.Time) (*Snapsh
 			MaxResourceClass:         maxCls,
 			AnalysesUntrustedContent: ag.AnalysesUntrustedContent,
 			MaxStepUpsPerSession:     ag.MaxStepUpsPerSession,
+			MaxCallsPerSession:       ag.MaxCallsPerSession,
 			AllowCompletion:          ag.AllowCompletion,
 			AllowLogLevel:            ag.AllowLogLevel,
 			Delegation: CompiledDelegation{
@@ -760,6 +764,7 @@ func Compile(b *Bundle, digest, signerKeyID string, loadedAt time.Time) (*Snapsh
 				ID:                       at.ID,
 				RevealSecrets:            at.RevealSecrets,
 				RequireApprovalBoundArgs: at.RequireApprovalBoundArgs,
+				VerifyTrustedPayment:     at.VerifyTrustedPayment,
 				ArgRules:                 make([]CompiledArgRule, len(at.ArgRules)),
 				ForbidWhen:               make([]CompiledForbidWhen, len(at.ForbidWhen)),
 				StepUpWhen:               make([]CompiledStepUpWhen, len(at.StepUpWhen)),
@@ -786,6 +791,21 @@ func Compile(b *Bundle, digest, signerKeyID string, loadedAt time.Time) (*Snapsh
 			}
 			cat.boundApproveRef = boundRef
 			cat.boundApproveOne = []core.RuleRef{boundRef}
+			// verify_trusted_payment refs (POLICY §4.4): neither can be cleared by a bound approval.
+			cat.trustedMismatchRef = core.RuleRef{
+				ID:          "policy.payment.trusted_invoice_mismatch",
+				Outcome:     core.Block,
+				Reason:      fmt.Sprintf("Payment for tool %q does not match the trusted invoice on file (amount or bank account differ).", at.Tool),
+				Remediation: "Pay the invoice exactly as recorded, or correct the payment reference with Finance.",
+				Taxonomy:    []string{"OWASP-LLM01", "OWASP-ASI01"},
+			}
+			cat.unverifiedInvoiceRef = core.RuleRef{
+				ID:          "policy.payment.unverified_invoice",
+				Outcome:     core.StepUpValidation,
+				Reason:      fmt.Sprintf("Payment for tool %q refers to an invoice this session never read from a trusted source.", at.Tool),
+				Remediation: "Read the invoice from the trusted finance system first, or obtain bound human approval.",
+				Taxonomy:    []string{"OWASP-ASI02", "OWASP-LLM06"},
+			}
 
 			for i, ar := range at.ArgRules {
 				p, err := parsePath(ar.Path)
@@ -838,6 +858,7 @@ func Compile(b *Bundle, digest, signerKeyID string, loadedAt time.Time) (*Snapsh
 					DeniedCIDRsRaw:      append([]string(nil), ar.DeniedCIDRs...),
 					DeniedCIDRs:         cidrs,
 					Action:              out,
+					Shadow:              ar.Shadow,
 					Rule:                ref,
 					singleRule:          []core.RuleRef{ref},
 				}
@@ -857,6 +878,7 @@ func Compile(b *Bundle, digest, signerKeyID string, loadedAt time.Time) (*Snapsh
 					WhenUntrustedContent:   fw.WhenUntrustedContent,
 					RequireNoBoundApproval: fw.RequireNoBoundApproval,
 					Action:                 out,
+					Shadow:                 fw.Shadow,
 					Rule:                   ref,
 					singleRule:             []core.RuleRef{ref},
 				}
@@ -896,6 +918,7 @@ func Compile(b *Bundle, digest, signerKeyID string, loadedAt time.Time) (*Snapsh
 					MatchRegexRaw: sw.MatchRegex,
 					MatchRegex:    re,
 					MatchBool:     cloneBoolPtr(sw.MatchBool),
+					Shadow:        sw.Shadow,
 					Rule:          ref,
 					singleRule:    []core.RuleRef{ref},
 				}
@@ -927,6 +950,7 @@ func Compile(b *Bundle, digest, signerKeyID string, loadedAt time.Time) (*Snapsh
 				ToSinkList:    append([]string(nil), fl.ToSinkClasses...),
 				ExternalOnly:  fl.ExternalOnly,
 				Action:        out,
+				Shadow:        fl.Shadow,
 				Rule:          ref,
 				singleRule:    []core.RuleRef{ref},
 			}
