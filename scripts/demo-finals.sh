@@ -10,14 +10,14 @@
 #   sh scripts/demo-finals.sh --local --interactive   # Pause at Act 4 so you click Alice -> Alice(409) -> Bob on stage
 #   sh scripts/demo-finals.sh --compose --auto        # Run against Docker Compose mTLS stack (https://127.0.0.1:8080 / :8090)
 #   sh scripts/demo-finals.sh --compose --interactive # Docker Compose + live clicking on stage
-#   sh scripts/demo-finals.sh --aws --auto            # Run against live AWS EC2 multi-MCP stack over mTLS + SSM
+#   sh scripts/demo-finals.sh --aws --auto            # Run against live AWS EC2 multi-MCP stack over mTLS + SSH
 #   sh scripts/demo-finals.sh --aws --interactive     # Live AWS EC2 + interactive 4-eyes clicking in https://<domain>/console#admin
 #
 # Optional env vars:
 #   ARCUS_LOCAL_ROOT=/tmp/arcus-check   (default local stack root)
 #   ZT_EDGE_PORT=8080 ZT_SOC_PORT=8090  (Compose host ports)
 #   ZT_PUBLIC_IP=15.134.76.101 ZT_SOC_DOMAIN=15-134-76-101.sslip.io  (AWS overrides)
-#   ZT_AWS_INSTANCE_ID=i-056565e2d23fc024a ZT_AWS_REGION=ap-southeast-2 ZT_AWS_PROFILE=prathameshk421
+#   ZT_SSH_KEY=$HOME/.ssh/arcus-demo.pem ZT_CREDS_DIR=$HOME/.arcus-aws-demo
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -83,63 +83,20 @@ elif [ "$MODE" = "aws" ]; then
 	EC2_IP="${ZT_PUBLIC_IP:-15.134.76.101}"
 	SOC_DOMAIN="${ZT_SOC_DOMAIN:-15-134-76-101.sslip.io}"
 	CREDS_DIR="${ZT_CREDS_DIR:-$HOME/.arcus-aws-demo}"
-	AWS_INSTANCE_ID="${ZT_AWS_INSTANCE_ID:-i-056565e2d23fc024a}"
-	AWS_REGION="${ZT_AWS_REGION:-ap-southeast-2}"
-	AWS_PROFILE="${ZT_AWS_PROFILE:-prathameshk421}"
+	SSH_KEY="${ZT_SSH_KEY:-$HOME/.ssh/arcus-demo.pem}"
 	MCP_URL="${ZT_DEMO_MCP_URL:-https://$EC2_IP:8080/mcp/core}"
 	MCP_HR_URL="${ZT_DEMO_MCP_HR_URL:-https://$EC2_IP:8080/mcp/hr}"
 	SOC_URL="${ZT_DEMO_SOC_URL:-https://$SOC_DOMAIN}"
 
-	aws_ssm_run() {
-		_script="$1"
-		_params=$(python3 -c 'import json,sys; print(json.dumps({"commands":[sys.argv[1]]}))' "$_script")
-		_cmd_id=$(aws ssm send-command \
-			--instance-ids "$AWS_INSTANCE_ID" \
-			--region "$AWS_REGION" \
-			--profile "$AWS_PROFILE" \
-			--document-name "AWS-RunShellScript" \
-			--timeout-seconds 60 \
-			--parameters "$_params" \
-			--query 'Command.CommandId' --output text)
-		[ -n "$_cmd_id" ] || fail "AWS SSM send-command failed"
-		_status="Pending"
-		for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
-			sleep 1
-			_status=$(aws ssm get-command-invocation \
-				--command-id "$_cmd_id" \
-				--instance-id "$AWS_INSTANCE_ID" \
-				--region "$AWS_REGION" \
-				--profile "$AWS_PROFILE" \
-				--query 'Status' --output text 2>/dev/null || echo "Pending")
-			case "$_status" in
-			Success)
-				aws ssm get-command-invocation \
-					--command-id "$_cmd_id" \
-					--instance-id "$AWS_INSTANCE_ID" \
-					--region "$AWS_REGION" \
-					--profile "$AWS_PROFILE" \
-					--query 'StandardOutputContent' --output text
-				return 0
-				;;
-			Failed | Cancelled | TimedOut)
-				aws ssm get-command-invocation \
-					--command-id "$_cmd_id" \
-					--instance-id "$AWS_INSTANCE_ID" \
-					--region "$AWS_REGION" \
-					--profile "$AWS_PROFILE" \
-					--query 'StandardErrorContent' --output text >&2
-				return 1
-				;;
-			esac
-		done
-		fail "AWS SSM command $_cmd_id timed out (status=$_status)"
+	aws_vm_run() {
+		ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=10 "ubuntu@$EC2_IP" "$1"
 	}
 
 	mkdir -p "$CREDS_DIR" "$WORK/tokens"
 	chmod 700 "$CREDS_DIR"
 	if [ ! -f "$CREDS_DIR/ca.crt" ] || [ ! -f "$CREDS_DIR/client.crt" ] || [ ! -f "$CREDS_DIR/client.key" ] || [ ! -f "$CREDS_DIR/soc.token" ]; then
-		sub "Syncing mTLS client credentials and soc.token from AWS EC2 ($AWS_INSTANCE_ID) via SSM..."
-		aws_ssm_run 'docker run --rm --entrypoint /bin/sh -v deploy_zt_public_keys:/pub:ro -v deploy_zt_issuer_keys:/ik:ro -v deploy_zt_soc_keys:/sk:ro arcus-sim:local -ec "
+		sub "Syncing mTLS client credentials and soc.token from AWS EC2 ($EC2_IP)..."
+		aws_vm_run 'docker run --rm --entrypoint /bin/sh -v deploy_zt_public_keys:/pub:ro -v deploy_zt_issuer_keys:/ik:ro -v deploy_zt_soc_keys:/sk:ro arcus-sim:local -ec "
 			printf \"===CA===\n\"; cat /pub/ca.crt
 			printf \"\n===CRT===\n\"; cat /ik/pki/client.crt
 			printf \"\n===KEY===\n\"; cat /ik/pki/client.key
@@ -169,8 +126,8 @@ PY
 	MCP_CURL_TLS="--cacert $CREDS_DIR/ca.crt --cert $CREDS_DIR/client.crt --key $CREDS_DIR/client.key"
 	SOC_CURL_TLS=""
 
-	sub "Batch-minting 12 fresh mTLS-bound agent session JWTs on AWS EC2 ($AWS_INSTANCE_ID) via SSM..."
-	aws_ssm_run 'docker run --rm --entrypoint /bin/sh -v deploy_zt_issuer_keys:/ik:ro arcus-sim:local -ec "
+	sub "Batch-minting 12 fresh mTLS-bound agent session JWTs on AWS EC2 ($EC2_IP)..."
+	aws_vm_run 'docker run --rm --entrypoint /bin/sh -v deploy_zt_issuer_keys:/ik:ro arcus-sim:local -ec "
 		for spec in \
 			finance:finals-fin-base \
 			hr:finals-hr-base \
@@ -198,7 +155,7 @@ PY
 		if [ -f "$WORK/tokens/${1}__${2}" ]; then
 			cat "$WORK/tokens/${1}__${2}"
 		else
-			aws_ssm_run "docker run --rm --entrypoint acmesim-issuer -v deploy_zt_issuer_keys:/ik:ro arcus-sim:local --mint --keys /ik/issuer.json --cert-thumbprint /ik/pki/client.crt --agent '$1' --task-id '$2'" | tr -d '\r\n'
+			aws_vm_run "docker run --rm --entrypoint acmesim-issuer -v deploy_zt_issuer_keys:/ik:ro arcus-sim:local --mint --keys /ik/issuer.json --cert-thumbprint /ik/pki/client.crt --agent '$1' --task-id '$2'" | tr -d '\r\n'
 		fi
 	}
 else
@@ -456,7 +413,7 @@ PY
 		ok "1-byte audit edit caught immediately: $(head -n 1 "$WORK/tamper.out")"
 	fi
 elif [ "$MODE" = "aws" ]; then
-	VERIFY_OUT=$(aws_ssm_run 'set -eu
+	VERIFY_OUT=$(aws_vm_run 'set -eu
 		docker exec deploy-broker-1 /usr/local/bin/zt-verify check \
 			--log /var/lib/zt/audit/audit.jsonl \
 			--pubkey /var/lib/zt/public/audit.pub \
