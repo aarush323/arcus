@@ -48,8 +48,8 @@ SOC_PORT=${ZT_SOC_PORT:-8090}
 export ZT_EDGE_PORT="$EDGE_PORT" ZT_ADMIN_PORT="$ADMIN_PORT" ZT_SOC_PORT="$SOC_PORT"
 
 COMPOSE="docker compose -f deploy/docker-compose.yml"
-MCP_URL=${ZT_DEMO_MCP_URL:-http://127.0.0.1:$EDGE_PORT/mcp}
-ADMIN_URL=${ZT_DEMO_ADMIN_URL:-http://127.0.0.1:$ADMIN_PORT}
+MCP_URL=${ZT_DEMO_MCP_URL:-https://127.0.0.1:$EDGE_PORT/mcp}
+ADMIN_URL=${ZT_DEMO_ADMIN_URL:-https://127.0.0.1:$ADMIN_PORT}
 PROTO=${ZT_DEMO_PROTOCOL_VERSION:-2026-07-28}
 START=0
 DOWN=0
@@ -124,9 +124,18 @@ if [ "$START" = 1 ]; then
 	$COMPOSE up -d --build
 fi
 
+TLS_DIR="$WORK/tls"
+mkdir -p "$TLS_DIR"
+$COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/public/ca.crt >"$TLS_DIR/ca.crt" 2>/dev/null
+$COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/issuer/pki/client.crt >"$TLS_DIR/client.crt" 2>/dev/null
+$COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/issuer/pki/client.key >"$TLS_DIR/client.key" 2>/dev/null
+chmod 600 "$TLS_DIR/client.key"
+ADMIN_TOKEN=$($COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/issuer/pki/admin.token 2>/dev/null | tr -d '\r\n')
+SOC_TOKEN=$($COMPOSE run --rm --no-deps -T --entrypoint cat issuer-init /shared/issuer/pki/soc.token 2>/dev/null | tr -d '\r\n')
+
 printf '%s   waiting for %s/readyz%s' "$D" "$ADMIN_URL" "$N"
 i=0
-until curl -fsS -o /dev/null "$ADMIN_URL/readyz" 2>/dev/null; do
+until curl -fsS --cacert "$TLS_DIR/ca.crt" -H "Authorization: Bearer $ADMIN_TOKEN" -o /dev/null "$ADMIN_URL/readyz" 2>/dev/null; do
 	i=$((i + 1))
 	if [ "$i" -gt 60 ]; then
 		echo
@@ -149,10 +158,11 @@ WCID=$($COMPOSE ps -q zt-witness 2>/dev/null | head -n 1)
 BROKER_IMAGE=$(docker inspect --format '{{.Config.Image}}' "$CID" 2>/dev/null || true)
 [ -n "$BROKER_IMAGE" ] || BROKER_IMAGE="$($COMPOSE config --images broker 2>/dev/null | head -n 1)"
 
-# mint <agent> <task-id>: a valid token from the test issuer inside the stack.
+# mint <agent> <task-id>: a valid token from the test issuer inside the stack (mTLS cnf-bound).
 mint() {
 	$COMPOSE run --rm --no-deps -T --entrypoint acmesim-issuer issuer-init \
-		--mint --keys /shared/keys/issuer.json --agent "$1" --task-id "$2" 2>/dev/null
+		--mint --keys /shared/issuer/issuer.json --cert-thumbprint /shared/issuer/pki/client.crt \
+		--agent "$1" --task-id "$2" 2>/dev/null
 }
 
 FINANCE=$(mint finance theatre-finance)
@@ -168,7 +178,8 @@ sub "minted finance, customer_support and security_investigator tokens"
 # call <token> <tool> <arguments-json>: one tools/call; leaves the response in BODY and the HTTP code in STATUS.
 call() {
 	ID=$((ID + 1))
-	STATUS=$(curl -sS -o "$BODY" -w '%{http_code}' -X POST "$MCP_URL" \
+	STATUS=$(curl -sS --cacert "$TLS_DIR/ca.crt" --cert "$TLS_DIR/client.crt" --key "$TLS_DIR/client.key" \
+		-o "$BODY" -w '%{http_code}' -X POST "$MCP_URL" \
 		-H 'Content-Type: application/json' \
 		-H 'Accept: application/json, text/event-stream' \
 		-H "Mcp-Protocol-Version: $PROTO" \
@@ -359,8 +370,8 @@ sleep 6
 mkdir -p "$WORK/checkpoints"
 docker cp "$CID:/var/lib/zt/audit/audit.jsonl" "$WORK/audit.jsonl" >/dev/null 2>&1 || true
 docker cp "$CID:/var/lib/zt/audit/checkpoints/." "$WORK/checkpoints" >/dev/null 2>&1 || true
-docker cp "$CID:/var/lib/zt/keys/audit.pub" "$WORK/audit.pub" >/dev/null 2>&1 || true
-docker cp "$CID:/var/lib/zt/keys/witness.pub" "$WORK/witness.pub" >/dev/null 2>&1 || true
+docker cp "$CID:/var/lib/zt/public/audit.pub" "$WORK/audit.pub" >/dev/null 2>&1 || true
+docker cp "$CID:/var/lib/zt/public/witness.pub" "$WORK/witness.pub" >/dev/null 2>&1 || true
 
 line=$(grep -n '"decision":"BLOCK"' "$WORK/audit.jsonl" 2>/dev/null | head -n 1 | cut -d: -f1)
 if [ -z "$line" ]; then
@@ -411,22 +422,22 @@ sub "the live log is untouched; verifying it now, with the witness cosignature a
 # check needs no writable path in the running broker and the live log is never touched.
 PROJECT=$($COMPOSE config --format json 2>/dev/null | sed -n 's/.*"name"[ ]*:[ ]*"\([^"]*\)".*/\1/p' | head -n 1)
 [ -n "$PROJECT" ] || PROJECT=$(basename "$(pwd)")
-KEYS_REF="$PROJECT"'_zt_keys'
+KEYS_REF="$PROJECT"'_zt_public_keys'
 AUDIT_REF="$PROJECT"'_zt_audit'
 WITNESS_REF="$PROJECT"'_zt_witness'
 
-MOUNTS="-v $AUDIT_REF:/var/lib/zt/audit:ro -v $KEYS_REF:/var/lib/zt/keys:ro"
+MOUNTS="-v $AUDIT_REF:/var/lib/zt/audit:ro -v $KEYS_REF:/var/lib/zt/public:ro"
 ANCHOR_ARGS=""
 if [ -n "$WCID" ]; then
 	MOUNTS="$MOUNTS -v $WITNESS_REF:/var/lib/zt/witness:ro"
-	ANCHOR_ARGS="--witness-pubkey /var/lib/zt/keys/witness.pub --anchor /var/lib/zt/witness/state/witness.state"
+	ANCHOR_ARGS="--witness-pubkey /var/lib/zt/public/witness.pub --anchor /var/lib/zt/witness/anchor"
 fi
 set +e
 # shellcheck disable=SC2086 # the volumes and the flag list are deliberately unquoted
 live=$(docker run --rm --network none --user 65532:65532 --read-only $MOUNTS \
 	--entrypoint /usr/local/bin/zt-verify "$BROKER_IMAGE" check \
 	--log /var/lib/zt/audit/audit.jsonl \
-	--pubkey /var/lib/zt/keys/audit.pub \
+	--pubkey /var/lib/zt/public/audit.pub \
 	--checkpoints /var/lib/zt/audit/checkpoints $ANCHOR_ARGS 2>&1)
 live_rc=$?
 set -e
@@ -459,10 +470,10 @@ printf '  %s4%s over-limit refund -> %sSTEP_UP_VALIDATION%s, denied (approval_de
 printf '  %s5%s audit edit        -> %sTAMPER DETECTED%s          (zt-verify named the line)\n' "$C" "$N" "$R" "$N"
 printf '\n  Every decision above is in the signed audit log. Verify it yourself:\n'
 printf '  %s$ docker compose -f deploy/docker-compose.yml exec broker /usr/local/bin/zt-verify check \\%s\n' "$D" "$N"
-printf '  %s    --log /var/lib/zt/audit/audit.jsonl --pubkey /var/lib/zt/keys/audit.pub \\%s\n' "$D" "$N"
-printf '  %s    --checkpoints /var/lib/zt/audit/checkpoints --witness-pubkey /var/lib/zt/keys/witness.pub \\%s\n' "$D" "$N"
-printf '  %s    --anchor /var/lib/zt/witness/state/witness.state%s\n' "$D" "$N"
-printf '  SOC dashboard: %s\n' "http://127.0.0.1:$SOC_PORT/console"
+printf '  %s    --log /var/lib/zt/audit/audit.jsonl --pubkey /var/lib/zt/public/audit.pub \\%s\n' "$D" "$N"
+printf '  %s    --checkpoints /var/lib/zt/audit/checkpoints --witness-pubkey /var/lib/zt/public/witness.pub \\%s\n' "$D" "$N"
+printf '  %s    --anchor /var/lib/zt/witness/anchor%s\n' "$D" "$N"
+printf '  SOC dashboard: %s  (token: %s)\n' "https://127.0.0.1:$SOC_PORT/console" "${SOC_TOKEN:-}"
 printf '\n  result: %s\n' "$mark"
 
 if [ "$DOWN" = 1 ]; then

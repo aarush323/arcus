@@ -324,10 +324,11 @@ func (g *Gateway) finishRefused(ctx context.Context, c *call, out Responder) {
 	rc := c.rc
 	delta := c.verdict.Delta
 	delta.Call = &core.RecentCall{Tool: c.p.Name, ArgsHash: shaBytes(c.p.Arguments), Outcome: c.verdict.Outcome, At: g.d.Now()}
-	g.d.Sessions.Apply(g.securityScope(rc.principal), delta)
+	scope := g.securityScope(rc.principal)
+	g.d.Sessions.Apply(scope, delta)
 	v := c.verdict
 	_ = g.audit(ctx, rc, core.AuditInput{Kind: core.KindCallRefused, Tool: g.auditTool(c), Verdict: &v, Outcome: core.OutcomeRefused,
-		Signals: c.signals, StepUp: c.stepUp, TrustBefore: c.dctx.Session.Trust.Score(), FailMode: c.failMode})
+		Signals: c.signals, StepUp: c.stepUp, TrustBefore: c.dctx.Session.Trust.Score(), TrustAfter: g.trustScore(scope), FailMode: c.failMode})
 	_ = out.Reply(jsonrpc.Response(rc.msg.ID, refusal(rc.era, v, rc.decision)), 200, nil)
 }
 
@@ -451,7 +452,7 @@ func (g *Gateway) forwardCall(ctx context.Context, c *call, out Responder, sv co
 		rc.opID = c.opID
 		v := c.verdict
 		if err := g.audit(ctx, rc, core.AuditInput{Kind: core.KindCallDispatched, Tool: g.auditTool(c), Verdict: &v, Signals: c.signals,
-			StepUp: c.stepUp, TrustBefore: sv.Trust.Score(), FailMode: c.failMode}); err != nil {
+			StepUp: c.stepUp, TrustBefore: sv.Trust.Score(), TrustAfter: sv.Trust.Score(), FailMode: c.failMode}); err != nil {
 			c.verdict = core.Verdict{Outcome: core.Block, Agent: core.AgentExplanation{Code: "audit_unavailable", Reason: "The action could not be recorded, so it was not run.", Hint: "Retry later."}}
 			g.finishRefused(ctx, c, out)
 			return
@@ -665,7 +666,8 @@ func (g *Gateway) completeCall(ctx context.Context, c *call, rv core.Verdict, re
 	if len(result) > 0 && c.facts.Effect == core.EffectRead && c.facts.TrustSource == core.InternalTrusted {
 		delta.AddInvoices, delta.AddVendors = trustedReferences(result)
 	}
-	g.d.Sessions.Apply(g.securityScope(rc.principal), delta)
+	scope := g.securityScope(rc.principal)
+	g.d.Sessions.Apply(scope, delta)
 	final := c.verdict
 	if rv.Outcome > final.Outcome || rv.Action != "" {
 		action := rv.Action
@@ -675,7 +677,8 @@ func (g *Gateway) completeCall(ctx context.Context, c *call, rv core.Verdict, re
 		final.Action = action
 	}
 	in := core.AuditInput{Kind: core.KindCallCompleted, Tool: g.auditTool(c), Verdict: &final, Outcome: outcome, UpstreamIsError: upstreamErr,
-		Signals: c.signals, StepUp: c.stepUp, TrustBefore: c.dctx.Session.Trust.Score(), QuarantineSHA: c.quarSHA, FailMode: c.failMode}
+		Signals: c.signals, StepUp: c.stepUp, TrustBefore: c.dctx.Session.Trust.Score(), TrustAfter: g.trustScore(scope),
+		QuarantineSHA: c.quarSHA, FailMode: c.failMode}
 	if result != nil {
 		in.ResultSHA256 = sha(result)
 	}

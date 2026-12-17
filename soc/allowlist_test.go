@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aarush323/zscalerthon/internal/audit"
+	"github.com/aarush323/zscalerthon/internal/core"
 )
 
 // allowedJSONKeys is the complete, explicit output contract of the dashboard.
@@ -24,10 +27,11 @@ var allowedJSONKeys = map[string]bool{
 	// detail
 	"latency_us": true, "fail_mode": true, "result_sha256": true,
 	"quarantine_sha256": true, "taint_labels": true, "explanation": true,
-	"signals": true, "policy": true, "policy_reload": true, "step_up": true,
+	"signals": true, "policy": true, "policy_reload": true, "step_up": true, "step_up_outcome": true,
 	"stage_us": true,
 	// tool / signal / explanation / policy views
 	"name": true, "effect": true, "resource_class": true, "resource_uri": true,
+	"server":   true, // multi-MCP upstream label from tool.server, never an upstream URL or credential
 	"def_hash": true, "args_shape": true, "id": true, "detector": true,
 	"stage": true, "score_milli": true, "owasp": true, "atlas": true,
 	"evidence_summary": true, "field_paths": true, "summary": true,
@@ -57,7 +61,7 @@ var allowedJSONKeys = map[string]bool{
 	"witness_cosigned": true, "unmatched_dispatches": true, "anchor_verified": true, "classes": true,
 	"detail": true, "checked_at": true,
 	// latency
-	"available": true, "source": true, "stages": true, "p50_us": true, "p99_us": true,
+	"audit_window": true, "available": true, "source": true, "stages": true, "p50_us": true, "p99_us": true,
 	// summary
 	"generated_at": true, "record_count": true, "feed": true, "windows": true,
 	"trust": true, "threat_map": true, "integrity": true, "latency": true,
@@ -94,6 +98,48 @@ func TestViewTypesOnlyExposeAllowedFields(t *testing.T) {
 	walk(reflect.TypeOf(Summary{}))
 	walk(reflect.TypeOf(RecordDetail{}))
 	walk(reflect.TypeOf(Event{}))
+}
+
+// TestToolServerIsProjected: the multi-MCP upstream label is projected as tool.server, and nothing else about the
+// upstream — arguments, digests, credentials — travels with it.
+func TestToolServerIsProjected(t *testing.T) {
+	r := audit.Record{
+		Seq:       7,
+		TS:        "2026-07-28T10:00:00Z",
+		Kind:      string(core.KindCallCompleted),
+		Principal: audit.PrincipalRef{AgentID: "finance"},
+		Decision:  "ALLOW",
+		Tool: &audit.ToolRef{
+			Name:         "ledger_query",
+			Server:       "core",
+			ArgsSHA256:   strings.Repeat("9", 64),
+			ArgsRedacted: map[string]string{"body": "RAW_ARGUMENT_DO_NOT_SERVE"},
+		},
+	}
+	ev := projectEvent(r)
+	if ev.Tool != "ledger_query" || ev.Server != "core" {
+		t.Fatalf("feed event = %+v, want tool/server projected", ev)
+	}
+	detail := projectRecord(r)
+	if detail.Tool == nil || detail.Tool.Name != "ledger_query" || detail.Tool.Server != "core" {
+		t.Fatalf("record tool view = %+v, want server projected", detail.Tool)
+	}
+	for _, body := range []any{ev, detail} {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, forbidden := range []string{"RAW_ARGUMENT_DO_NOT_SERVE", "args_sha256", strings.Repeat("9", 64)} {
+			if strings.Contains(string(raw), forbidden) {
+				t.Fatalf("projection leaked %q: %s", forbidden, raw)
+			}
+		}
+	}
+	if raw, err := json.Marshal(projectEvent(audit.Record{Seq: 8})); err != nil {
+		t.Fatal(err)
+	} else if strings.Contains(string(raw), `"server"`) {
+		t.Fatalf("a record with no upstream label carries the key anyway: %s", raw)
+	}
 }
 
 // TestAPINeverServesSecrets plants secret-looking keys in a raw log line and

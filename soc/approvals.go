@@ -18,7 +18,8 @@ import (
 
 // Defaults for the four-eyes (two-person) approval policy; cmd/zt-soc uses them as flag
 // defaults and newApprovalManager applies them when the Options fields are empty.
-var DefaultFourEyesTools = []string{"create_payment", "update_vendor_bank"}
+// Covers both Sentinel Sandbox (create_payment, update_vendor_bank) and AcmeSim (payment_transfer, vendor_bank_update).
+var DefaultFourEyesTools = []string{"create_payment", "update_vendor_bank", "payment_transfer", "vendor_bank_update"}
 
 const DefaultFourEyesMinRiskMilli = 700
 

@@ -28,27 +28,32 @@ var knownFamilies = []string{
 
 // Event is the safe projection used by the live feed and the SSE stream.
 type Event struct {
-	Seq              int64  `json:"seq"`
-	TS               string `json:"ts"`
-	Kind             string `json:"kind"`
-	EventType        string `json:"event_type"`
-	Agent            string `json:"agent"`
-	Tool             string `json:"tool"`
-	Decision         string `json:"decision"`
-	Outcome          string `json:"outcome"`
-	ResponseAction   string `json:"response_action"`
-	TopSignal        string `json:"top_signal"`
-	RiskMilli        int    `json:"risk_milli"`
-	TrustBeforeMilli int    `json:"trust_before_milli"`
-	TrustMilli       int    `json:"trust_milli"`
-	SignalCount      int    `json:"signal_count"`
-	Quarantined      bool   `json:"quarantined"`
+	StepUpOutcome    string   `json:"step_up_outcome,omitempty"`
+	MatchedRules     []string `json:"matched_rules,omitempty"`
+	LatencyUS        int64    `json:"latency_us,omitempty"`
+	Seq              int64    `json:"seq"`
+	TS               string   `json:"ts"`
+	Kind             string   `json:"kind"`
+	EventType        string   `json:"event_type"`
+	Agent            string   `json:"agent"`
+	Tool             string   `json:"tool"`
+	Server           string   `json:"server,omitempty"`
+	Decision         string   `json:"decision"`
+	Outcome          string   `json:"outcome"`
+	ResponseAction   string   `json:"response_action"`
+	TopSignal        string   `json:"top_signal"`
+	RiskMilli        int      `json:"risk_milli"`
+	TrustBeforeMilli int      `json:"trust_before_milli"`
+	TrustMilli       int      `json:"trust_milli"`
+	SignalCount      int      `json:"signal_count"`
+	Quarantined      bool     `json:"quarantined"`
 }
 
 // ToolView is the structural, redacted description of a tool call. ArgsShape
 // contains leaf types and lengths only; args_redacted is deliberately omitted.
 type ToolView struct {
 	Name          string            `json:"name"`
+	Server        string            `json:"server,omitempty"`
 	Effect        string            `json:"effect"`
 	ResourceClass string            `json:"resource_class"`
 	ResourceURI   string            `json:"resource_uri"`
@@ -262,10 +267,11 @@ type StageLatency struct {
 
 // LatencyStatus is the current (optional) metrics view.
 type LatencyStatus struct {
-	Available bool           `json:"available"`
-	Source    string         `json:"source"`
-	Detail    string         `json:"detail"`
-	Stages    []StageLatency `json:"stages"`
+	AuditWindow string         `json:"audit_window,omitempty"`
+	Available   bool           `json:"available"`
+	Source      string         `json:"source"`
+	Detail      string         `json:"detail"`
+	Stages      []StageLatency `json:"stages"`
 }
 
 // Summary is the single JSON document the page polls every five seconds.
@@ -292,17 +298,25 @@ func projectEvent(r audit.Record) Event {
 			top = r.Signals[0].Detector
 		}
 	}
-	tool := ""
+	tool, server := "", ""
 	if r.Tool != nil {
 		tool = r.Tool.Name
+		server = r.Tool.Server
+	}
+	approval := ""
+	if r.StepUp != nil {
+		approval = r.StepUp.Outcome
 	}
 	return Event{
+		StepUpOutcome: approval,
+		MatchedRules:  r.Policy.MatchedRules, LatencyUS: r.LatencyUS,
 		Seq:              r.Seq,
 		TS:               r.TS,
 		Kind:             r.Kind,
 		EventType:        r.EventType,
 		Agent:            r.Principal.AgentID,
 		Tool:             tool,
+		Server:           server,
 		Decision:         r.Decision,
 		Outcome:          r.Outcome,
 		ResponseAction:   r.ResponseAction,
@@ -367,6 +381,7 @@ func projectRecord(r audit.Record) RecordDetail {
 		}
 		d.Tool = &ToolView{
 			Name:          r.Tool.Name,
+			Server:        r.Tool.Server,
 			Effect:        r.Tool.Effect,
 			ResourceClass: r.Tool.ResourceClass,
 			ResourceURI:   r.Tool.ResourceURI,

@@ -155,8 +155,12 @@ func (g *Gateway) guardNonToolContent(ctx context.Context, rc *reqCtx, out Respo
 	if ok {
 		return true
 	}
+	// A non-tool refusal changes no session state, so the record carries the scope's unchanged score in both
+	// fields rather than an unexplained zero after it.
+	trust := g.trustScore(g.securityScope(rc.principal))
 	_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindCallRefused, Verdict: &v, Outcome: core.OutcomeRefused,
-		Signals: signals, Tool: &core.AuditTool{Name: facts.Tool, Effect: facts.Effect, Class: facts.Class, ArgsSHA256: sha(payload),
+		Signals: signals, TrustBefore: trust, TrustAfter: trust,
+		Tool: &core.AuditTool{Name: facts.Tool, Effect: facts.Effect, Class: facts.Class, ArgsSHA256: sha(payload),
 			ArgsShape: argsShape(payload)}})
 	g.refuseVerdict(ctx, rc, out, v)
 	return false

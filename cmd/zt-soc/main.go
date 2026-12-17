@@ -48,6 +48,7 @@ func run() error {
 	metricsCert := fs.String("metrics-cert", "", "client certificate PEM for broker /metrics mTLS")
 	metricsKey := fs.String("metrics-key", "", "client private key PEM for broker /metrics mTLS")
 	metricsTokenFile := fs.String("metrics-token-file", "", "file containing the bearer token for broker /metrics")
+	policyPath := fs.String("policy", os.Getenv("SOC_POLICY_PATH"), "optional path to active policy YAML/DSSE bundle for the read-only Agents & Tools registry")
 	enableApprover := fs.Bool("enable-approver", false, "enable the interactive step-up approval console (POST /api/approve, /api/approvals/...)")
 	approverSignKey := fs.String("approver-sign-key", "", "Ed25519 private key (PKCS8 PEM, base64 or hex) used to sign approval receipts")
 	approverKeyID := fs.String("approver-key-id", "soc-approver", "key id written into signed approval receipts")
@@ -84,6 +85,7 @@ func run() error {
 		MetricsCertPath:   *metricsCert,
 		MetricsKeyPath:    *metricsKey,
 		MetricsTokenPath:  *metricsTokenFile,
+		PolicyPath:        *policyPath,
 
 		EnableApprover:       *enableApprover,
 		ApproverSignKeyPath:  *approverSignKey,

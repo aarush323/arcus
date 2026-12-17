@@ -1,0 +1,21 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: arcus-broker
+    scheme: https
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["broker:9090"]
+        labels:
+          service: arcus-broker
+          env: zero-trust-exchange
+    authorization:
+      type: Bearer
+      credentials_file: /var/lib/zt/soc-keys/admin.token
+    tls_config:
+      ca_file: /var/lib/zt/public/ca.crt
+      cert_file: /var/lib/zt/soc-keys/soc.crt
+      key_file: /var/lib/zt/soc-keys/soc.key
+      server_name: broker

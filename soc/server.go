@@ -30,7 +30,7 @@ var pageHTML []byte
 // assetFS holds the page's self-hosted fonts (Mona Sans, JetBrains Mono; SIL OFL 1.1) and its background plate:
 // the container has no internet, so nothing is loaded from a CDN.
 //
-//go:embed web/assets/*.woff2 web/assets/*.jpg
+//go:embed web/assets/*.woff2 web/assets/*.jpg web/assets/*.png
 var assetFS embed.FS
 
 var (
@@ -94,6 +94,9 @@ type Options struct {
 	MetricsToken     string
 	MetricsTokenPath string
 
+	// Policy catalog (optional read-only path to active YAML or DSSE bundle for Agents & Tools registry).
+	PolicyPath string
+
 	// Approver console (step-up approvals with optional four-eyes and signed receipts).
 	EnableApprover       bool
 	ApproverSignKeyPath  string
@@ -108,6 +111,7 @@ type Server struct {
 	integrity *integrityChecker
 	metrics   *metricsFetcher
 	approvals *approvalManager
+	catalog   *catalogCache
 	opts      Options
 	log       *slog.Logger
 }
@@ -148,11 +152,16 @@ func New(opts Options) (*Server, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
+	feTools := make([]string, 0, len(approvals.fourEyesTools))
+	for t := range approvals.fourEyesTools {
+		feTools = append(feTools, t)
+	}
 	return &Server{
 		store:     newStore(),
 		integrity: newIntegrityChecker(opts.AuditPath, opts.PubkeyPath, opts.CheckpointDir, opts.WitnessPubkeyPath, opts.AnchorDir),
 		metrics:   metrics,
 		approvals: approvals,
+		catalog:   newCatalogCache(opts.PolicyPath, feTools),
 		opts:      opts,
 		log:       log,
 	}, nil
@@ -194,6 +203,8 @@ func (s *Server) Handler() http.Handler {
 	app.HandleFunc("/events", s.handleEvents)
 	app.HandleFunc("/api/summary", s.handleSummary)
 	app.HandleFunc("/api/record/", s.handleRecord)
+	app.HandleFunc("/api/catalog", s.handleCatalog)
+	app.HandleFunc("/api/grafana-dashboard", s.handleGrafanaDashboard)
 	app.HandleFunc("POST /api/approve", s.handleApprove)
 	app.HandleFunc("GET /api/approvals/pending", s.handleApprovalsPending)
 	app.HandleFunc("POST /api/approvals/{decision_id}/decide", s.handleApprovalDecide)
@@ -219,6 +230,11 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 	}
 	want := []byte(token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Allow verified mTLS broker client certificate for the broker -> SOC step-up callback.
+		if r.Method == http.MethodPost && r.URL.Path == "/api/approve" && r.TLS != nil && len(r.TLS.VerifiedChains) > 0 {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if tlsutil.CheckBearer(r.Header.Get("Authorization"), token) {
 			next.ServeHTTP(w, r)
 			return
@@ -239,9 +255,13 @@ func (s *Server) Run(ctx context.Context, listen string) error {
 	}
 	var tlsCfg *tls.Config
 	if s.opts.TLSCertPath != "" {
-		cfg, err := tlsutil.ServerConfig(s.opts.TLSCertPath, s.opts.TLSKeyPath, s.opts.TLSClientCAPath, s.opts.TLSClientCAPath != "")
+		requireClientCert := s.opts.TLSClientCAPath != "" && s.opts.AuthToken == ""
+		cfg, err := tlsutil.ServerConfig(s.opts.TLSCertPath, s.opts.TLSKeyPath, s.opts.TLSClientCAPath, requireClientCert)
 		if err != nil {
 			return err
+		}
+		if s.opts.TLSClientCAPath != "" && s.opts.AuthToken != "" {
+			cfg.ClientAuth = tls.VerifyClientCertIfGiven
 		}
 		tlsCfg = cfg
 	}
@@ -312,7 +332,7 @@ func handleAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimPrefix(r.URL.Path, "/assets/")
-	ctype := map[string]string{"woff2": "font/woff2", "jpg": "image/jpeg"}[name[strings.LastIndexByte(name, '.')+1:]]
+	ctype := map[string]string{"woff2": "font/woff2", "jpg": "image/jpeg", "png": "image/png"}[name[strings.LastIndexByte(name, '.')+1:]]
 	if name == "" || strings.ContainsAny(name, "/\\") || ctype == "" {
 		http.NotFound(w, r)
 		return
@@ -339,7 +359,11 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		if stages := s.store.stagePercentiles(time.Minute); len(stages) > 0 {
 			latency.Available = true
 			latency.Stages = stages
-			latency.Detail = "derived from audited stage_us (no /metrics data)"
+			latency.AuditWindow = "60s"
+		} else if stages := s.store.stagePercentiles(24 * time.Hour); len(stages) > 0 {
+			latency.Available = true
+			latency.Stages = stages
+			latency.AuditWindow = "24h"
 		}
 	}
 	writeJSON(w, s.store.summary(s.integrity.snapshot(), latency))

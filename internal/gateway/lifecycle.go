@@ -229,7 +229,9 @@ func resourceClass(snap *policy.Snapshot, uri string) core.Class {
 
 func (g *Gateway) refuseNonTool(ctx context.Context, rc *reqCtx, out Responder, reason string) {
 	v := core.Verdict{Outcome: core.Block, Agent: core.AgentExplanation{Code: "policy", Reason: reason, Hint: "Use resources your role is allowed to read."}}
-	_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindCallRefused, Verdict: &v, Outcome: core.OutcomeRefused})
+	trust := g.trustScore(g.securityScope(rc.principal)) // no session update, so both fields carry the current score
+	_ = g.audit(context.WithoutCancel(ctx), rc, core.AuditInput{Kind: core.KindCallRefused, Verdict: &v, Outcome: core.OutcomeRefused,
+		TrustBefore: trust, TrustAfter: trust})
 	g.refuseVerdict(ctx, rc, out, v)
 }
 

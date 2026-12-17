@@ -1,0 +1,83 @@
+# Interactive 4-Eyes SOC Approver & Policy Catalog Override
+# Stacks cleanly on top of deploy/docker-compose.yml (and optional scale/multimcp/aws overrides):
+#
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml up -d
+#
+# Preserves all Zero-Trust invariants (ZT_STRICT_MODE=true, mTLS everywhere, Ed25519 signed receipts):
+# - Routes broker step-up callbacks over mTLS to https://soc:8090/api/approve (soc verifies broker CN via ca.crt).
+# - Enables zt-soc --enable-approver with approver-sign.key and read-only --policy /var/lib/zt/policy/acme.yaml.
+# - Default deploy/docker-compose.yml stays deterministic (deny-all approver) for CI smoke and automated demo.sh.
+
+services:
+  broker:
+    environment:
+      ZT_APPROVER: "sandbox"
+      ZT_APPROVER_URL: "https://soc:8090/api/approve"
+      ZT_APPROVER_TIMEOUT: "25s"
+
+  approval-credentials:
+    image: arcus-sim:local
+    depends_on:
+      issuer-init:
+        condition: service_completed_successfully
+    network_mode: none
+    read_only: true
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        cp /source/approver-sign.key /signing/
+        chown 65532:65532 /signing/approver-sign.key
+    volumes:
+      - zt_approver_keys:/source:ro
+      - soc_signing:/signing
+
+  soc:
+    depends_on:
+      approval-credentials:
+        condition: service_completed_successfully
+    command:
+      - --listen
+      - 0.0.0.0:8090
+      - --audit
+      - /var/lib/zt/audit/audit.jsonl
+      - --pubkey
+      - /var/lib/zt/public/audit.pub
+      - --witness-pubkey
+      - /var/lib/zt/public/witness.pub
+      - --anchor-dir
+      - /var/lib/zt/witness/anchor
+      - --checkpoints
+      - /var/lib/zt/audit/checkpoints
+      - --policy
+      - /var/lib/zt/policy/acme.yaml
+      - --tls-cert
+      - /var/lib/zt/soc-keys/soc.crt
+      - --tls-key
+      - /var/lib/zt/soc-keys/soc.key
+      - --tls-client-ca
+      - /var/lib/zt/public/ca.crt
+      - --auth-token-file
+      - /var/lib/zt/soc-keys/soc.token
+      - --metrics-url
+      - https://broker:9090/metrics
+      - --metrics-ca
+      - /var/lib/zt/public/ca.crt
+      - --metrics-cert
+      - /var/lib/zt/soc-keys/soc.crt
+      - --metrics-key
+      - /var/lib/zt/soc-keys/soc.key
+      - --metrics-token-file
+      - /var/lib/zt/soc-keys/admin.token
+      - --enable-approver
+      - --approver-sign-key
+      - /var/lib/approver-keys/approver-sign.key
+      - --approver-key-id
+      - demo-approver-k1
+    volumes:
+      - zt_policy:/var/lib/zt/policy:ro
+      - soc_signing:/var/lib/approver-keys:ro
+
+volumes:
+  soc_signing:

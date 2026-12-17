@@ -62,7 +62,7 @@ func TestPageAndAPIFixtures(t *testing.T) {
 	waitForIntegrity(t, srv)
 
 	// Both pages are self-contained: one HTML document each, assets only from this server (no CDN; no internet).
-	for path, want := range map[string]string{"/console": "Live decision feed", "/": "/console"} {
+	for path, want := range map[string]string{"/console": "Event log", "/": "/console"} {
 		pageReq := httptest.NewRequest(http.MethodGet, path, nil)
 		pageRec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(pageRec, pageReq)

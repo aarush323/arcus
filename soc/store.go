@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/aarush323/zscalerthon/internal/audit"
+	"github.com/aarush323/zscalerthon/internal/core"
 )
 
 const (
@@ -18,6 +19,9 @@ const (
 	maxHistory      = 20
 	maxQuarantine   = 30
 	sseBuffer       = 128
+	// unknownAgent labels threat-map cells for a record that names no agent, so a finding stays visible without
+	// inventing a trust series or an outcome window for a principal that does not exist.
+	unknownAgent = "unknown"
 )
 
 // store keeps a bounded in-memory copy of the redacted view of the log and
@@ -147,15 +151,19 @@ func (s *store) summary(integrity IntegrityStatus, latency LatencyStatus) Summar
 
 	for _, r := range recs {
 		agent := r.Principal.AgentID
-		if agent == "" {
-			agent = "unknown"
-		}
-		for wi, w := range []int64{5 * 60 * 1000, 60 * 60 * 1000} {
-			if r.TimeMS >= now-w {
-				counts := sum.Windows[wi].Agents[agent]
-				counts.add(r.Decision)
-				sum.Windows[wi].Agents[agent] = counts
-				sum.Windows[wi].Total.add(r.Decision)
+		// Only a record that belongs to an agent moves that agent's outcome mix or trust timeline. A record with no
+		// principal (a startup policy_reload, say) would otherwise appear as a phantom "unknown" agent at 0.00, and
+		// call_dispatched is the intent record of a call whose completion owns the final decision and trust score,
+		// so counting both would double every non-read call.
+		perAgent := agent != "" && r.Kind != string(core.KindCallDispatched)
+		if perAgent {
+			for wi, w := range []int64{5 * 60 * 1000, 60 * 60 * 1000} {
+				if r.TimeMS >= now-w {
+					counts := sum.Windows[wi].Agents[agent]
+					counts.add(r.Decision)
+					sum.Windows[wi].Agents[agent] = counts
+					sum.Windows[wi].Total.add(r.Decision)
+				}
 			}
 		}
 		point := TrustPoint{
@@ -166,6 +174,11 @@ func (s *store) summary(integrity IntegrityStatus, latency LatencyStatus) Summar
 			After:    r.TrustMilli,
 			Moved:    r.TrustBeforeMilli != r.TrustMilli,
 			Signals:  []string{},
+		}
+		// The threat map still counts every signal: a finding is worth seeing even when the record names no agent.
+		gridAgent := agent
+		if gridAgent == "" {
+			gridAgent = unknownAgent
 		}
 		for _, sig := range r.Signals {
 			name := sig.ID
@@ -179,12 +192,14 @@ func (s *store) summary(integrity IntegrityStatus, latency LatencyStatus) Summar
 			if grid[family] == nil {
 				grid[family] = make(map[string]int)
 			}
-			grid[family][agent]++
-			gridAgentTotals[agent]++
+			grid[family][gridAgent]++
+			gridAgentTotals[gridAgent]++
 			gridFamilyTotals[family]++
 			sum.ThreatMap.Total++
 		}
-		trustByAgent[agent] = append(trustByAgent[agent], point)
+		if perAgent {
+			trustByAgent[agent] = append(trustByAgent[agent], point)
+		}
 
 		if r.Policy.BundleVersion > sum.Policy.Version {
 			sum.Policy.Version = r.Policy.BundleVersion

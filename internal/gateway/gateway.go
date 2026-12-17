@@ -281,6 +281,12 @@ func (g *Gateway) securityScope(p core.Principal) core.Scope {
 	return p.Scope
 }
 
+// trustScore is the scope's trust score as the session store holds it now. Audit records take TrustAfter from it
+// after their session update, so a record reports the score it produced rather than a zero default.
+func (g *Gateway) trustScore(scope core.Scope) float64 {
+	return g.d.Sessions.View(scope).Trust.Score()
+}
+
 // requirePins reports whether the signed bundle binds definitions to approved hashes: `require_signed_pins` or any
 // `pins:` entry. In that mode the broker does not turn ready until the definitions are pinned (PROXY D10, D17).
 func (g *Gateway) requirePins() bool {

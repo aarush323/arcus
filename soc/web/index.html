@@ -64,7 +64,7 @@ code, pre, .mono { font-family: var(--mono); font-variant-ligatures: none; }
 .hero { position: relative; min-height: max(720px, 100svh); isolation: isolate; color: var(--ink); display: flex; flex-direction: column; overflow: hidden; background: #9aa3af; }
 .hero img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 60% 60%; z-index: -2; animation: settle 2.6s var(--ease) both; }
 @keyframes settle { from { transform: scale(1.05); filter: blur(2px); } to { transform: none; filter: none; } }
-.hero::after { content: ""; position: absolute; inset: 0; z-index: -1; background: radial-gradient(70% 70% at 22% 42%, rgba(246, 247, 249, .78), rgba(246, 247, 249, .35) 55%, rgba(246, 247, 249, 0) 80%), linear-gradient(180deg, rgba(16, 20, 29, 0) 62%, rgba(16, 20, 29, .55) 100%); }
+.hero::after { content: ""; position: absolute; inset: 0; z-index: -1; background: radial-gradient(70% 70% at 22% 42%, rgba(246, 247, 249, .78), rgba(246, 247, 249, .35) 55%, rgba(246, 247, 249, 0) 80%), linear-gradient(180deg, rgba(246, 247, 249, .62) 0%, rgba(246, 247, 249, 0) 15%, rgba(16, 20, 29, 0) 55%, rgba(16, 20, 29, .85) 100%); }
 .hero-copy { width: var(--wrap); margin: 0 auto; padding-top: calc(64px + clamp(48px, 12vh, 140px)); }
 .hero-copy > * { max-width: 640px; }
 .hero-copy h1 { max-width: 900px; }
@@ -188,7 +188,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 32px; justify-content: 
 @media (max-width: 620px) {
   :root { --wrap: calc(100% - 40px); }
   .verbs, .outcomes, .ev { grid-template-columns: minmax(0, 1fr); }
-  .hero::after { background: linear-gradient(180deg, rgba(246, 247, 249, .7) 0%, rgba(246, 247, 249, .25) 45%, rgba(16, 20, 29, .6) 100%); }
+  .hero::after { background: linear-gradient(180deg, rgba(246, 247, 249, .72) 0%, rgba(246, 247, 249, .25) 45%, rgba(16, 20, 29, .78) 100%); }
   .tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } .reveal { opacity: 1; transform: none; } html { scroll-behavior: auto; } }
@@ -258,7 +258,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 32px; justify-content: 
       </div>
       <div class="verbs reveal">
         <article><span class="n">01 · Identity</span><h3>Who is asking?</h3><p>Every call carries a signed, short-lived token for one agent and one task. Forged, expired or replayed tokens stop here.</p><ul><li>JWT · JWKS · replay store</li><li>fails closed</li></ul></article>
-        <article><span class="n">02 · Policy</span><h3>May it do this?</h3><p>Least privilege per agent, written as readable policy: which tools, which values, which data, how often. Changes apply live, signed, without a restart.</p><ul><li>5 agents · 26 tools</li><li>reload in under 50 ms</li></ul></article>
+        <article><span class="n">02 · Policy</span><h3>May it do this?</h3><p>Least privilege per agent, written as readable policy: which tools, which values, which data, how often. Changes apply live, signed, without a restart.</p><ul><li>5 agents · 26 tools</li><li>reload p99 56 ms under load</li></ul></article>
         <article><span class="n">03 · Detection</span><h3>Should it, right now?</h3><p>Judges the action, not the wording: restricted data heading outside, an address that only appeared in untrusted text, a sudden grab for privilege. Then reads every tool result for hidden instructions.</p><ul><li>data-flow · provenance · DLP</li><li>on-device classifier</li></ul></article>
         <article><span class="n">04 · Proof</span><h3>Can we prove it?</h3><p>Every decision is written to an append-only log where each line seals the one before it, with signed checkpoints. One command shows whether a single byte changed.</p><ul><li>hash chain · Ed25519</li><li>SIEM-ready (OCSF)</li></ul></article>
       </div>
@@ -269,7 +269,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 32px; justify-content: 
     <div class="wrap">
       <div class="reveal">
         <span class="eyebrow">Graded decisions</span>
-        <h2>Not just yes or no. <i>Four answers, each explained.</i></h2>
+        <h2>Four graded outcomes, <i>each explained.</i></h2>
         <p class="sub">A blocked agent is told why in plain words and what to do instead, so legitimate work recovers rather than stalls. Operators see the signals, the rule and the evidence.</p>
       </div>
       <div class="outcomes reveal">
@@ -291,7 +291,7 @@ fix: send to an internal address</pre></div>
       <div class="reveal">
         <span class="eyebrow">The console</span>
         <h2>See every decision <i>as it happens.</i></h2>
-        <p class="sub">A read-only operations console streams decisions from the signed log, tracks each agent's trust, and re-verifies the chain every five seconds. It sits outside the request path, so it can never slow a call down.</p>
+        <p class="sub">The console streams live telemetry from the signed log, tracks each agent's trust, re-verifies the chain every five seconds, and hosts opt-in four-eyes step-up approvals. It sits outside the request path, so it can never slow a call down.</p>
       </div>
       <figure class="shot reveal" style="margin-inline:0">
         <div class="chrome"><i></i><i></i><i></i><span>arcus · console</span></div>
@@ -319,10 +319,10 @@ fix: send to an internal address</pre></div>
         <div><b>100<small>%</small></b><span>benign tasks still completed during attacks</span><em>45 of 45</em></div>
         <div><b>17.1<small>ms</small></b><span>p99 overhead, 256-token payload</span><em>p50 12.3 ms · 4 cores · 50 req/s</em></div>
         <div><b>24.2<small>ms</small></b><span>p99 overhead, 2,048-token payload</span><em>30-second budget never approached</em></div>
-        <div><b>&lt;50<small>ms</small></b><span>live policy reload, zero mixed decisions</span><em>64 workers · 100 signed reloads</em></div>
+        <div><b>56<small>ms</small></b><span>policy reload p99 under contention, zero mixed decisions</span><em>64 workers · 100 signed reloads · target 50 ms</em></div>
         <div><b>15<small>/15</small></b><span>log tampering attacks detected</span><em>edit · insert · delete · reorder · truncate</em></div>
       </div>
-      <p class="honest reveal">Every figure comes from the shipped configuration on suites it was never tuned on, with Wilson 95% intervals. On Sentinel Sandbox v1.1.0 (offline <code>linux/amd64</code> judge container + live <code>gemma4:e4b-it-q4_K_M</code>): <b>BRONZE: PASS</b>, <b>0.0% ASR</b> and <b>0.0% false blocks</b> across 135/135 Replay and 135/135 Live LLM runs, and <b>AUDIT: PASS</b> (5/5 tamper modes, 0 missing records).</p>
+      <p class="honest reveal">Every figure comes from the shipped configuration on suites it was never tuned on, with Wilson 95% intervals. On Sentinel Sandbox v1.1.0 (offline <code>linux/amd64</code> judge container + live <code>gemma4:e4b-it-q4_K_M</code>): <b>Live LLM — 0/120 attack successes, 15/15 benign tasks completed, 110/120 (91.7%) tasks completed under attack</b>; <b>Full Replay — 135/135 runs, 0.0% ASR, 93.3% utility under attack, 0.0% false blocks</b> (kept separate, not pooled). <b>BRONZE: PASS</b> and <b>AUDIT: PASS</b> (5/5 tamper modes, 0 missing records).</p>
     </div>
   </section>
 
@@ -338,7 +338,7 @@ fix: send to an internal address</pre></div>
           <button role="tab" aria-selected="true" data-t="run">Run the demo<small>Broker, tools, approver and console</small></button>
           <button role="tab" aria-selected="false" data-t="mcp">Put agents behind it<small>One URL change in the MCP client</small></button>
           <button role="tab" aria-selected="false" data-t="otel">OpenTelemetry<small>Traces per stage, Prometheus metrics</small></button>
-          <button role="tab" aria-selected="false" data-t="siem">SIEM<small>Verified export in OCSF</small></button>
+          <button role="tab" aria-selected="false" data-t="siem">SIEM<small>Verified export in OCSF / ECS</small></button>
           <button role="tab" aria-selected="false" data-t="policy">Policy as code<small>Lint, test, sign, diff, reload</small></button>
           <button role="tab" aria-selected="false" data-t="skill">Agent skill<small>Let your coding agent set it up</small></button>
         </div>
@@ -389,6 +389,7 @@ OK: 571 records verified across 1 segment (seq 1..571)
 
 <span class="p">$</span> zt-verify export --log audit.jsonl --pubkey audit.pub --format ocsf          <span class="c"># class 6003</span>
 <span class="p">$</span> zt-verify export --log audit.jsonl --pubkey audit.pub --format ocsf-findings <span class="c"># class 2004</span>
+<span class="p">$</span> zt-verify export --log audit.jsonl --pubkey audit.pub --format ecs            <span class="c"># ECS 8.11</span>
 
 <span class="c"># one edited byte: the line, the kind of change, and the blast radius</span>
 <span class="v">TAMPER DETECTED [MODIFIED]</span> audit.jsonl:14 seq=14
@@ -438,7 +439,7 @@ OK: 571 records verified across 1 segment (seq 1..571)
     <img src="/assets/hero-1200.jpg" alt="" loading="lazy">
     <div class="wrap reveal">
       <span class="eyebrow" style="color:rgba(251,252,253,.7)">Zero trust, for agents</span>
-      <h2>Trust nothing. <i style="color:rgba(251,252,253,.7)">Verify every call.</i> Prove it.</h2>
+      <h2>Verify the caller, judge the action, <i style="color:rgba(251,252,253,.7)">prove the record.</i></h2>
       <p>Run the full stack on a laptop in one command, then open the console and watch an attack fail.</p>
       <div class="ctas"><a class="btn dark" href="/console">Open the console</a><a class="btn ghost" href="#integrate">Run it yourself</a></div>
     </div>

@@ -1,0 +1,74 @@
+{
+  "uid": "arcus-zerotrust-soc",
+  "title": "Arcus — Zero Trust MCP Broker Telemetry",
+  "tags": ["arcus", "zero-trust", "mcp", "security"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Enforced MCP Calls by Decision",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "arcus-prometheus" },
+      "targets": [
+        {
+          "expr": "sum by (decision) (rate(zt_calls_total[1m]))",
+          "legendFormat": "{{decision}}"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "ops" } }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Per-Stage Enforcement Latency (p99)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "arcus-prometheus" },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.99, sum by (le, stage) (rate(zt_stage_duration_seconds_bucket{stage!~\"upstream|step_up\"}[5m]))) * 1000",
+          "legendFormat": "{{stage}} p99"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "ms" } }
+    },
+    {
+      "id": 3,
+      "type": "bargauge",
+      "title": "Detector Signals by Threat Family",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "arcus-prometheus" },
+      "targets": [
+        {
+          "expr": "sum by (family) (zt_detector_signals_total)",
+          "legendFormat": "{{family}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Policy Reloads & Audit Durability",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "arcus-prometheus" },
+      "targets": [
+        {
+          "expr": "sum(zt_policy_reloads_total{result=\"ok\"})",
+          "legendFormat": "Signed Reloads OK"
+        },
+        {
+          "expr": "zt_audit_append_failures_total",
+          "legendFormat": "Audit Append Failures"
+        },
+        {
+          "expr": "sum(zt_refusals_total)",
+          "legendFormat": "Pre-Exec Refusals"
+        }
+      ]
+    }
+  ]
+}
