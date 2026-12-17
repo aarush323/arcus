@@ -16,6 +16,12 @@ import (
 
 const rescanEveryPuts = 256
 
+// rescanWindow is how long after the last recorded directory mtime a Put still does a full
+// rescan even when the mtime did not move. Linux ext4/tmpfs directory clocks tick coarsely
+// (1-4 ms), so an external write landing in the same tick as our last update leaves the
+// mtime unchanged and would otherwise be missed.
+const rescanWindow = 2 * time.Second
+
 type qEntry struct {
 	name    string
 	size    int64
@@ -114,14 +120,16 @@ func (s *Store) Put(_ context.Context, original []byte) (string, error) {
 	if _, err := s.root.Stat(name); err == nil {
 		return name, nil
 	}
-	// O(1) check whether an external writer or crash altered the directory since our last accounting update,
-	// plus a periodic safety rescan every rescanEveryPuts puts to catch in-place size edits.
+	// O(1) check whether an external writer or crash altered the directory since our last accounting
+	// update (mtime moved), plus a rescan while the last recorded mtime is still inside the coarse-clock
+	// window (a same-tick external write leaves the mtime unchanged), plus a periodic safety rescan every
+	// rescanEveryPuts puts to catch in-place size edits.
 	needRescan := false
 	if s.maxBytes > 0 {
 		s.putsSinceScan++
 		if s.putsSinceScan >= rescanEveryPuts {
 			needRescan = true
-		} else if info, err := s.root.Stat("."); err != nil || !info.ModTime().Equal(s.lastDirMtime) {
+		} else if info, err := s.root.Stat("."); err != nil || !info.ModTime().Equal(s.lastDirMtime) || time.Since(s.lastDirMtime) <= rescanWindow {
 			needRescan = true
 		}
 	}

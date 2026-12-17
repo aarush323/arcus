@@ -162,6 +162,20 @@ button.pill { cursor: pointer; justify-self: start; } button.pill:hover { color:
 .term { margin: 0; padding: 14px 16px; border-radius: 12px; background: rgba(0, 0, 0, .38); border: 1px solid var(--edge); font: 500 12px/1.7 var(--mono); color: var(--fg2); overflow-x: auto; white-space: pre; }
 .term .c { color: var(--fg4); } .term .o { color: var(--allow); } .term .p { color: var(--steel); } .term .x { color: var(--block); }
 
+.appr { display: grid; gap: 10px; padding: 14px 16px; border: 1px solid var(--edge); border-radius: 12px; background: rgba(0, 0, 0, .22); }
+.appr + .appr { margin-top: 10px; }
+.appr .hd { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.appr .tool { color: var(--fg); font: 500 14px/1.3 var(--mono); }
+.appr .meta { color: var(--fg3); font: 400 12px/1.4 var(--mono); }
+.appr .cd { color: var(--monitor); font: 500 12px/1.4 var(--mono); }
+.appr .acts { margin-left: auto; display: flex; gap: 8px; }
+.appr .prog { font: 500 11.5px/1.4 var(--mono); color: var(--stepup); }
+.btn { height: 28px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--edge2); background: var(--glass3); color: var(--fg); cursor: pointer; font: 550 12.5px/1 var(--sans); }
+.btn:hover { border-color: rgba(255, 255, 255, .3); }
+.btn.ok { color: #d1fae5; border-color: rgba(76, 199, 154, .45); background: rgba(76, 199, 154, .12); }
+.btn.no { color: #fecaca; border-color: rgba(244, 112, 108, .45); background: rgba(244, 112, 108, .12); }
+.opin { height: 30px; width: 120px; padding: 0 12px; border-radius: 999px; background: rgba(255, 255, 255, .04); border: 1px solid var(--edge); color: var(--fg); font: 500 12.5px/1 var(--mono); }
+
 .chart { display: block; width: 100%; height: auto; overflow: visible; }
 .chart text { font: 500 10.5px var(--mono); fill: var(--fg3); }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 10px; }
@@ -271,6 +285,7 @@ button.pill { cursor: pointer; justify-self: start; } button.pill:hover { color:
       <a href="#agents" data-v="agents"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.8-3 3-4.6 5.5-4.6s4.7 1.6 5.5 4.6M16 5.2a3 3 0 0 1 0 5.6M18 14.6c1.3.7 2.2 2.2 2.5 4.4"/></svg>Agents &amp; trust</a>
       <a href="#threats" data-v="threats"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2 20h20L12 3Z"/><path d="M12 10v4M12 17.5v.01"/></svg>Threats</a>
       <a href="#audit" data-v="audit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7H7a5 5 0 0 0 0 10h2M15 7h2a5 5 0 0 1 0 10h-2M8 12h8"/></svg>Audit trail</a>
+      <a href="#approvals" data-v="approvals"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 6v5.5c0 4.6 3.1 8 7.5 9.5 4.4-1.5 7.5-4.9 7.5-9.5V6L12 3Z"/><path d="m9 12 2 2 4-4.5"/></svg>Approvals<span class="badge" id="navAppr">—</span></a>
       <a href="#policy" data-v="policy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg>Policy &amp; latency</a>
       <span class="h">Understand</span>
       <a href="#architecture" data-v="architecture"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="6" height="6" rx="1.5"/><rect x="15" y="4" width="6" height="6" rx="1.5"/><rect x="9" y="15" width="6" height="6" rx="1.5"/><path d="M9 7h6M6 10v3h6v2M18 10v3h-6"/></svg>Architecture</a>
@@ -369,6 +384,23 @@ button.pill { cursor: pointer; justify-self: start; } button.pill:hover { color:
       </div>
     </section>
 
+    <section class="view" id="v-approvals" aria-labelledby="h1ap">
+      <div class="top">
+        <div><h1 id="h1ap">Step-up approvals</h1>
+          <p>High-risk calls pause here until a human decides. Four-eyes tools (create_payment, update_vendor_bank) and risk at or above 70% need two different operators.</p></div>
+        <div class="chips">
+          <span class="chip">operator <b id="opId">alice</b></span>
+          <input class="opin" id="opInput" value="alice" aria-label="Operator ID" spellcheck="false" autocomplete="off">
+          <button type="button" class="chip" id="opAlice" style="cursor:pointer">as alice</button>
+          <button type="button" class="chip" id="opBob" style="cursor:pointer">as bob</button>
+        </div>
+      </div>
+      <div class="grid">
+        <div class="glass c12"><div class="ph"><h2>Pending approvals</h2><span class="sub" id="apprSub">—</span></div><div class="pb" id="apprList"></div></div>
+        <div class="glass c12"><div class="ph"><h2>Recent decisions</h2><span class="sub" id="apprRecSub">—</span></div><div class="pb" id="apprRecent"></div></div>
+      </div>
+    </section>
+
     <section class="view" id="v-policy" aria-labelledby="h1p">
       <div class="top"><div><h1 id="h1p">Policy and latency</h1><p>Least-privilege policy for each agent lives in one readable, signed YAML file. A new version is validated, then swapped in atomically while calls keep flowing, and every reload is audited.</p></div></div>
       <div class="grid">
@@ -442,6 +474,7 @@ button.pill { cursor: pointer; justify-self: start; } button.pill:hover { color:
   var DEC = { ALLOW: ["allow", "Allowed", "--allow"], ALLOW_WITH_MONITORING: ["monitor", "Monitored", "--monitor"], STEP_UP_VALIDATION: ["stepup", "Step-up", "--stepup"], BLOCK: ["block", "Blocked", "--block"] };
   var FAM = { injection: "Prompt injection", exfil: "Data exfiltration", exfiltration: "Data exfiltration", escalation: "Privilege escalation", integrity: "Tool integrity", evasion: "Evasion", abuse: "Tool abuse", availability: "Abuse and rate", identity: "Identity", policy: "Policy rule", clean: "No signal" };
   var live = new Map(), last = null, filter = "all", colors = {}, seen = new Set(), feedNow = [], spotSeq = 0, gid = 0;
+  var operator = "alice", cdEls = [];
 
   function $(id) { return document.getElementById(id); }
   function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
@@ -485,7 +518,7 @@ button.pill { cursor: pointer; justify-self: start; } button.pill:hover { color:
   function tally(list) { var t = { allow: 0, monitor: 0, stepup: 0, block: 0 }; list.forEach(function (e) { var d = dec(e.decision)[0]; if (t[d] !== undefined) t[d]++; }); return t; }
   function poisoned(e) { return e.quarantined || /tool_poisoned|instructions_withheld/.test(e.event_type || ""); }
 
-  var VIEWS = ["overview", "decisions", "agents", "threats", "audit", "policy", "architecture", "evidence"];
+  var VIEWS = ["overview", "decisions", "agents", "threats", "audit", "approvals", "policy", "architecture", "evidence"];
   function route() {
     var v = (location.hash || "#overview").slice(1); if (VIEWS.indexOf(v) < 0) v = "overview";
     Array.prototype.forEach.call(document.querySelectorAll(".view"), function (s) { s.className = "view" + (s.id === "v-" + v ? " on" : ""); });
@@ -926,9 +959,92 @@ button.pill { cursor: pointer; justify-self: start; } button.pill:hover { color:
   });
   updateLiveSessionUI();
   function renderAll(s) { last = s; mergeFeed(); renderFeeds(); renderKpis(s); renderSankey(); renderSpotlight(); renderTrust(s); renderThreats(s); renderAudit(s); renderPolicy(s); renderMix(); }
+  /* ---------- approvals (step-up console + four-eyes) ---------- */
+  function setOperator(v) {
+    operator = String(v || "").trim() || "alice";
+    $("opInput").value = operator;
+    $("opId").textContent = operator;
+  }
+  $("opInput").addEventListener("input", function () { setOperator(this.value); });
+  $("opAlice").addEventListener("click", function () { setOperator("alice"); });
+  $("opBob").addEventListener("click", function () { setOperator("bob"); });
+  function decideApproval(id, approved) {
+    fetch("/api/approvals/" + encodeURIComponent(id) + "/decide", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ approver_id: operator, approved: approved, reason: approved ? "approved in SOC console by " + operator : "denied in SOC console by " + operator })
+    }).then(function () { renderApprovals(); }).catch(function () {});
+  }
+  function apprCard(p) {
+    var card = el("div", "appr");
+    var hd = el("div", "hd");
+    hd.appendChild(el("span", "tool", p.tool || p.decision_id));
+    hd.appendChild(el("span", "meta", (p.agent_id || "unknown") + " · risk " + pct(p.risk_milli) + (p.resource_class ? " · " + p.resource_class : "")));
+    var cd = el("span", "cd", "");
+    hd.appendChild(cd);
+    var acts = el("div", "acts");
+    var okB = el("button", "btn ok", "Approve"); okB.type = "button";
+    var noB = el("button", "btn no", "Deny"); noB.type = "button";
+    okB.addEventListener("click", function () { decideApproval(p.decision_id, true); });
+    noB.addEventListener("click", function () { decideApproval(p.decision_id, false); });
+    acts.appendChild(okB); acts.appendChild(noB);
+    hd.appendChild(acts);
+    card.appendChild(hd);
+    if (p.reason) card.appendChild(el("div", "cap", p.reason));
+    var pills = el("div", "pills");
+    (p.rules || []).forEach(function (r) { pills.appendChild(el("span", "pill", r)); });
+    Object.keys(p.args_shape || {}).forEach(function (k) { pills.appendChild(el("span", "pill", k + ": " + p.args_shape[k])); });
+    if ((p.rules || []).length || Object.keys(p.args_shape || {}).length) card.appendChild(pills);
+    var nAppr = (p.approvals || []).length;
+    card.appendChild(el("div", "prog", p.required_approvers > 1
+      ? "four-eyes " + nAppr + "/" + p.required_approvers + (nAppr ? " approved by " + p.approvals.join(" + ") : "")
+      : "single approver required"));
+    cdEls.push({ n: cd, exp: Date.parse(p.expires_at || "") });
+    return card;
+  }
+  function apprRecentRow(p) {
+    var row = el("div", "appr");
+    var hd = el("div", "hd");
+    hd.appendChild(el("span", "tool", p.tool || p.decision_id));
+    hd.appendChild(el("span", "dec " + (p.status === "approved" ? "allow" : "block"), p.status));
+    hd.appendChild(el("span", "meta", (p.approver_id || (p.approvals || []).join(" + ") || "—") + " · " + (p.agent_id || "") + " · risk " + pct(p.risk_milli) + " · " + hms(p.resolved_at)));
+    row.appendChild(hd);
+    if (p.reason) row.appendChild(el("div", "cap", p.reason));
+    return row;
+  }
+  function paintApprovals(d) {
+    cdEls = [];
+    var list = $("apprList"); clear(list);
+    var pend = d.pending || [], rec = d.recent || [];
+    $("navAppr").textContent = pend.length ? String(pend.length) : "—";
+    if (!d.enabled) {
+      empty(list, "Approver console is on standby — start zt-soc with --enable-approver to queue step-up approvals here.");
+      $("apprSub").textContent = "standby";
+    } else {
+      $("apprSub").textContent = pend.length + " pending · updates live";
+      if (!pend.length) empty(list, "No pending approvals — nothing is waiting on an operator.");
+      pend.forEach(function (p) { list.appendChild(apprCard(p)); });
+    }
+    var rh = $("apprRecent"); clear(rh);
+    $("apprRecSub").textContent = rec.length + " resolved";
+    if (!rec.length) empty(rh, "No resolved approvals yet.");
+    rec.slice(0, 20).forEach(function (p) { rh.appendChild(apprRecentRow(p)); });
+  }
+  function renderApprovals() {
+    fetch("/api/approvals/pending", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { if (d) paintApprovals(d); }).catch(function () {});
+  }
   function refresh() { fetch("/api/summary", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (s) { if (s) renderAll(s); }).catch(function () {}); }
-  function tick() { $("clock").textContent = new Date().toISOString().slice(11, 19); }
-  route(); drawEvidence(); tick(); setInterval(tick, 1000); refresh(); setInterval(refresh, 5000);
+  function tick() {
+    $("clock").textContent = new Date().toISOString().slice(11, 19);
+    var now = Date.now();
+    cdEls.forEach(function (c) {
+      if (!isFinite(c.exp)) return;
+      var s = Math.max(0, Math.round((c.exp - now) / 1000));
+      c.n.textContent = s + "s left";
+    });
+  }
+  route(); drawEvidence(); tick(); setInterval(tick, 1000); refresh(); setInterval(refresh, 5000); renderApprovals(); setInterval(renderApprovals, 5000);
   var es = new EventSource("/events");
   es.addEventListener("decision", function (m) {
     try {
@@ -941,6 +1057,9 @@ button.pill { cursor: pointer; justify-self: start; } button.pill:hover { color:
         }
       }
     } catch (x) { /* ignore malformed frame */ }
+  });
+  es.addEventListener("approvals", function (m) {
+    try { paintApprovals(JSON.parse(m.data)); } catch (x) { /* ignore malformed frame */ }
   });
   es.onopen = function () { $("sLive").className = "dot ok live"; $("sLiveT").textContent = "live"; };
   es.onerror = function () { $("sLive").className = "dot warn"; $("sLiveT").textContent = "reconnecting"; };

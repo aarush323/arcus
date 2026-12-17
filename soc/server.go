@@ -93,6 +93,13 @@ type Options struct {
 	MetricsKeyPath   string
 	MetricsToken     string
 	MetricsTokenPath string
+
+	// Approver console (step-up approvals with optional four-eyes and signed receipts).
+	EnableApprover       bool
+	ApproverSignKeyPath  string
+	ApproverKeyID        string
+	FourEyesTools        []string
+	FourEyesMinRiskMilli int
 }
 
 // Server wires the tailer, the in-memory store, the verifier and the HTTP API.
@@ -100,6 +107,7 @@ type Server struct {
 	store     *store
 	integrity *integrityChecker
 	metrics   *metricsFetcher
+	approvals *approvalManager
 	opts      Options
 	log       *slog.Logger
 }
@@ -132,6 +140,10 @@ func New(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	approvals, err := newApprovalManager(opts)
+	if err != nil {
+		return nil, err
+	}
 	log := opts.Logger
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -140,6 +152,7 @@ func New(opts Options) (*Server, error) {
 		store:     newStore(),
 		integrity: newIntegrityChecker(opts.AuditPath, opts.PubkeyPath, opts.CheckpointDir, opts.WitnessPubkeyPath, opts.AnchorDir),
 		metrics:   metrics,
+		approvals: approvals,
 		opts:      opts,
 		log:       log,
 	}, nil
@@ -181,6 +194,9 @@ func (s *Server) Handler() http.Handler {
 	app.HandleFunc("/events", s.handleEvents)
 	app.HandleFunc("/api/summary", s.handleSummary)
 	app.HandleFunc("/api/record/", s.handleRecord)
+	app.HandleFunc("POST /api/approve", s.handleApprove)
+	app.HandleFunc("GET /api/approvals/pending", s.handleApprovalsPending)
+	app.HandleFunc("POST /api/approvals/{decision_id}/decide", s.handleApprovalDecide)
 	app.HandleFunc("/assets/", handleAsset)
 	mux.Handle("/healthz", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -370,6 +386,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	ch := s.store.subscribe()
 	defer s.store.unsubscribe(ch)
+	ach := s.approvals.subscribe()
+	defer s.approvals.unsubscribe(ach)
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 	for {
@@ -387,6 +405,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if _, err := fmt.Fprintf(w, "event: decision\ndata: %s\n\n", data); err != nil {
+				return
+			}
+			flusher.Flush()
+		case data := <-ach:
+			if _, err := fmt.Fprintf(w, "event: approvals\ndata: %s\n\n", data); err != nil {
 				return
 			}
 			flusher.Flush()

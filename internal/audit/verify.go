@@ -944,11 +944,11 @@ func InspectRecord(logPath string, seq int64) (*InspectResult, error) {
 	return nil, fmt.Errorf("record seq=%d not found in %s", seq, logPath)
 }
 
-// ExportLog verifies the log first and streams top-level OCSF 6003 ("ocsf") or
-// OCSF 2004 ("ocsf-findings") JSONL documents to w (AUDIT D6, D8).
+// ExportLog verifies the log first and streams top-level OCSF 6003 ("ocsf"),
+// OCSF 2004 ("ocsf-findings") or ECS 8.11 ("ecs") JSONL documents to w (AUDIT D6, D8).
 func ExportLog(opts VerifyOptions, format string, w io.Writer) (*VerifyReport, error) {
-	if format != "ocsf" && format != "ocsf-findings" {
-		return nil, fmt.Errorf("unsupported export format %q (expected ocsf or ocsf-findings)", format)
+	if format != "ocsf" && format != "ocsf-findings" && format != "ecs" {
+		return nil, fmt.Errorf("unsupported export format %q (expected ocsf, ocsf-findings or ecs)", format)
 	}
 	report, err := Verify(opts)
 	if err != nil {
@@ -985,6 +985,10 @@ func ExportLog(opts VerifyOptions, format string, w io.Writer) (*VerifyReport, e
 					continue
 				}
 				if err := enc.Encode(doc); err != nil {
+					return nil, err
+				}
+			case "ecs":
+				if err := enc.Encode(ExportECS(item.rec)); err != nil {
 					return nil, err
 				}
 			}

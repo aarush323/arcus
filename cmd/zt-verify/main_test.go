@@ -231,6 +231,52 @@ func TestCLIInspectAndExport(t *testing.T) {
 	}
 }
 
+func TestCLIExportECS(t *testing.T) {
+	logPath, pubPath, ckptDir := buildTestLog(t, 10)
+
+	var out, errBuf bytes.Buffer
+	code := run([]string{"export", "--log", logPath, "--pubkey", pubPath, "--checkpoints", ckptDir, "--format", "ecs"}, &out, &errBuf)
+	if code != exitOK {
+		t.Fatalf("export ecs exit=%d stderr=%s", code, errBuf.String())
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 10 {
+		t.Fatalf("expected 10 ECS lines, got %d", len(lines))
+	}
+	for i, line := range lines {
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(line), &doc); err != nil {
+			t.Fatalf("line %d is not JSON: %v", i+1, err)
+		}
+		ecsMeta, ok := doc["ecs"].(map[string]any)
+		if !ok || ecsMeta["version"] != "8.11.0" {
+			t.Fatalf("line %d ecs.version = %v, want 8.11.0", i+1, doc["ecs"])
+		}
+		if doc["@timestamp"] == "" || doc["event"] == nil || doc["arcus"] == nil {
+			t.Fatalf("line %d missing @timestamp/event/arcus: %v", i+1, doc)
+		}
+		arcus, _ := doc["arcus"].(map[string]any)
+		if arcus["seq"] != float64(i+1) {
+			t.Fatalf("line %d arcus.seq = %v, want %d", i+1, arcus["seq"], i+1)
+		}
+		if i > 0 {
+			if arcus["prev_hash"] == nil || arcus["prev_hash"] == "" {
+				t.Fatalf("line %d arcus.prev_hash empty, want the previous record hash", i+1)
+			}
+		}
+	}
+
+	// An unknown format is a usage error (exit 2).
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"export", "--log", logPath, "--pubkey", pubPath, "--format", "yaml"}, &out, &errBuf); code != exitUsageOrIO {
+		t.Fatalf("export --format yaml exit=%d, want 2 (stderr=%s)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "ocsf") || !strings.Contains(errBuf.String(), "ecs") {
+		t.Fatalf("error should list the supported formats, got: %s", errBuf.String())
+	}
+}
+
 func TestCLICheckSandboxAutoDetectAndTamper(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "audit.jsonl")

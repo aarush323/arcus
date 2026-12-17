@@ -229,6 +229,38 @@ func TestStaleTempFilesCountAndAreEvicted(t *testing.T) {
 	}
 }
 
+// Regression test for the coarse-mtime failure on Linux ext4/tmpfs (1-4 ms directory
+// clock tick): an external writer drops a stale .tmp in the same tick as Open(), so the
+// directory mtime is unchanged and the mtime-only check misses it. Forcing the dir mtime
+// back to its pre-write value simulates that; Put must still rescan and evict the .tmp.
+func TestStaleTempFileWithinSameClockTickIsEvicted(t *testing.T) {
+	s, dir := open(t, 8)
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preWrite := dirInfo.ModTime()
+	stale := filepath.Join(dir, strings.Repeat("0", 64)+".tmp") // left by a crash mid-write
+	if err := os.WriteFile(stale, []byte("leftover"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Unix(1_000_000, 0)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	// Coarse fs clock: the external write landed in the same tick, dir mtime unmoved.
+	if err := os.Chtimes(dir, preWrite, preWrite); err != nil {
+		t.Fatal(err)
+	}
+	name, err := s.Put(context.Background(), []byte("fresh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, dir); !slices.Equal(got, []string{name}) {
+		t.Fatalf("on disk %v, want only %s (stale .tmp must be evicted despite unchanged dir mtime)", got, name)
+	}
+}
+
 func TestConcurrentPuts(t *testing.T) {
 	s, dir := open(t, 0)
 	const n = 32

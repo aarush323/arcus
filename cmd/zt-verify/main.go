@@ -1,5 +1,5 @@
 // Command zt-verify verifies tamper-evident audit logs, inspects individual records,
-// and exports verified logs to OCSF 6003 / OCSF 2004 JSONL (techspec/AUDIT.md D8).
+// and exports verified logs to OCSF 6003 / OCSF 2004 / ECS 8.11 JSONL (techspec/AUDIT.md D8).
 package main
 
 import (
@@ -49,7 +49,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
 	fmt.Fprintln(w, "  zt-verify check   --log <file> | --log-dir <dir> [--pubkey <keyring>] [--format auto|native|sandbox] [--checkpoints <dir>] [--witness-pubkey <file>] [--anchor <file-or-dir>] [--allow-partial-tail] [--fail-fast] [--json]")
 	fmt.Fprintln(w, "  zt-verify inspect --log <file> --seq <N> [--json]")
-	fmt.Fprintln(w, "  zt-verify export  --log <file> | --log-dir <dir> --pubkey <keyring> --format ocsf|ocsf-findings [--checkpoints <dir>] [--witness-pubkey <file>] [--anchor <file-or-dir>]")
+	fmt.Fprintln(w, "  zt-verify export  --log <file> | --log-dir <dir> --pubkey <keyring> --format ocsf|ocsf-findings|ecs [--checkpoints <dir>] [--witness-pubkey <file>] [--anchor <file-or-dir>]")
 }
 
 func runCheck(args []string, stdout, stderr io.Writer) int {
@@ -220,7 +220,7 @@ func runExport(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&opts.CheckpointDir, "checkpoints", "", "path to checkpoints directory")
 	fs.StringVar(&opts.WitnessPubkeyPath, "witness-pubkey", "", "path to witness Ed25519 public keyring")
 	fs.StringVar(&opts.AnchorPath, "anchor", "", "path to external anchor dir or witness state file")
-	fs.StringVar(&format, "format", "ocsf", "export format: ocsf | ocsf-findings")
+	fs.StringVar(&format, "format", "ocsf", "export format: ocsf | ocsf-findings | ecs (ECS 8.11)")
 
 	if err := fs.Parse(args); err != nil {
 		return exitUsageOrIO
