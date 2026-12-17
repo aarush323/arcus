@@ -159,6 +159,7 @@ jobs:
           . ./.env.aws
           set +a
           __COMPOSE__ up -d --build
+          __COMPOSE__ up -d --force-recreate caddy
           __COMPOSE__ ps
           for _ in $(seq 1 30); do
             BROKER_UP=$(docker inspect --format '{{.State.Running}}' "$(__COMPOSE__ ps -q broker)" 2>/dev/null || echo false)
