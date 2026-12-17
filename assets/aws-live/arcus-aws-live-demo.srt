@@ -1,0 +1,187 @@
+1
+00:00:00,250 --> 00:00:03,088
+Meet Arcus — the zero-trust security gate built for
+
+2
+00:00:03,100 --> 00:00:04,573
+enterprise AI agents.
+
+3
+00:00:05,730 --> 00:00:09,013
+Enterprise agents now call real MCP tools: payments,
+
+4
+00:00:09,298 --> 00:00:11,885
+HR records, cloud IAM, and email.
+
+5
+00:00:12,320 --> 00:00:15,133
+Arcus sits invisibly between every agent and every
+
+6
+00:00:15,146 --> 00:00:19,836
+upstream MCP server — enforcing mutual TLS, cert-bound tokens,
+
+7
+00:00:20,071 --> 00:00:22,794
+and zero direct server exposure on AWS.
+
+8
+00:00:23,950 --> 00:00:25,043
+Watch it live from zero.
+
+9
+00:00:25,480 --> 00:00:29,048
+Seventy-six legitimate calls stream across five least-privilege roles
+
+10
+00:00:29,073 --> 00:00:32,464
+and two isolated MCP servers, routing clean traffic
+
+11
+00:00:32,476 --> 00:00:33,281
+in milliseconds.
+
+12
+00:00:34,450 --> 00:00:36,422
+Now an attacker poisons a SIEM log and
+
+13
+00:00:36,434 --> 00:00:40,158
+support inbox. Arcus quarantines the indirect prompt injection
+
+14
+00:00:40,171 --> 00:00:43,784
+at Gate One, blocks thirty-two exfiltration and escalation
+
+15
+00:00:43,809 --> 00:00:47,646
+attacks pre-execution, and drives compromised agents straight down
+
+16
+00:00:47,658 --> 00:00:48,747
+to restricted trust.
+
+17
+00:00:49,900 --> 00:00:53,607
+For irreversible actions like a twenty-five-hundred-dollar wire, Arcus
+
+18
+00:00:53,619 --> 00:00:55,822
+pauses execution for four-eyes approval.
+
+19
+00:00:56,240 --> 00:00:58,088
+Alice approves — one of two recorded.
+
+20
+00:00:58,510 --> 00:00:59,850
+Alice tries approving again —
+
+21
+00:01:00,135 --> 00:01:03,081
+blocked with HTTP 409 Conflict.
+
+22
+00:01:03,490 --> 00:01:06,103
+Bob steps in, approves, and Arcus issues an
+
+23
+00:01:06,115 --> 00:01:09,927
+Ed25519 receipt locked to the exact payload hash.
+
+24
+00:01:11,080 --> 00:01:12,643
+We didn't stop at scripted calls —
+
+25
+00:01:12,990 --> 00:01:15,948
+we unleashed twenty real autonomous Gemini 4 Hydrogen
+
+26
+00:01:15,972 --> 00:01:18,992
+LLM subagents in parallel against AWS.
+
+27
+00:01:19,400 --> 00:01:23,030
+Benign finance, HR, and SRE agents sailed cleanly
+
+28
+00:01:23,042 --> 00:01:26,347
+across both MCP servers, while every red-team probe,
+
+29
+00:01:26,557 --> 00:01:30,221
+cross-MCP jump, shadow tool, and IAM escalation was
+
+30
+00:01:30,233 --> 00:01:30,938
+stopped cold.
+
+31
+00:01:32,110 --> 00:01:34,725
+Every single decision is logged into an append-only
+
+32
+00:01:34,750 --> 00:01:39,082
+SHA-256 hash chain cosigned by an offline witness —
+
+33
+00:01:39,342 --> 00:01:41,854
+one hundred fifteen of one hundred fifteen records
+
+34
+00:01:41,866 --> 00:01:45,728
+verified intact, with four-millisecond median enforcement overhead.
+
+35
+00:01:46,890 --> 00:01:49,431
+Even if an attacker compromises storage and edits
+
+36
+00:01:49,443 --> 00:01:51,461
+a single byte in the audit log, our
+
+37
+00:01:51,473 --> 00:01:54,765
+verifier catches the cryptographic break immediately on line
+
+38
+00:01:54,777 --> 00:01:55,112
+three.
+
+39
+00:01:56,700 --> 00:01:59,662
+Everything streams live into Prometheus and Grafana over
+
+40
+00:01:59,674 --> 00:02:03,350
+mutual TLS — tracking call rates, threat families, and
+
+41
+00:02:03,362 --> 00:02:05,850
+per-stage latency in real time with zero audit
+
+42
+00:02:05,862 --> 00:02:06,506
+failures.
+
+43
+00:02:07,680 --> 00:02:10,827
+Prometheus scrapes the broker's metrics endpoint cleanly over
+
+44
+00:02:10,840 --> 00:02:14,887
+mTLS, alongside built-in OpenTelemetry OTLP tracing for your
+
+45
+00:02:14,899 --> 00:02:15,728
+existing SIEM.
+
+46
+00:02:16,900 --> 00:02:20,716
+Arcus: zero model changes, zero direct MCP exposure,
+
+47
+00:02:21,000 --> 00:02:24,008
+and cryptographic zero-trust for every AI agent call.

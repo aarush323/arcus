@@ -58,13 +58,13 @@ Deployed live on AWS EC2 (`c7i.2xlarge`, `ap-southeast-2`) with Caddy Let's Encr
 
 <p align="center">
   <a href="assets/aws-live/arcus-aws-live-demo.mp4">
-    <img src="assets/aws-live/arcus-aws-live-demo.gif" width="100%" alt="Live AWS SOC Console demo: 20 parallel autonomous AI agents and a 50-agent concurrent fleet running against Arcus on AWS EC2.">
+    <img src="assets/aws-live/arcus-aws-live-demo.gif" width="100%" alt="Narrated Live AWS Arcus Demo: multi-MCP baseline, Gate 1 quarantine, Adaptive Trust, live 4-eyes Ed25519 approval, 20 parallel autonomous Gemini 4 Hydrogen LLM subagents, 1-byte tamper proof, and live Grafana/Prometheus telemetry.">
   </a>
 </p>
 
-> **Live AWS Multi-MCP Demo (67 s · 30 fps H.264):** [`assets/aws-live/arcus-aws-live-demo.mp4`](assets/aws-live/arcus-aws-live-demo.mp4) · **Full narrated walkthrough (5 min 40 s · 1080p):** [`submission/demo/arcus-demo.mp4`](submission/demo/arcus-demo.mp4) ([captions](submission/demo/arcus-demo.srt))
+> **Narrated Live AWS Demo (2 min 23 s · 1080p 30 fps H.264):** [`assets/aws-live/arcus-aws-live-demo.mp4`](assets/aws-live/arcus-aws-live-demo.mp4) ([captions](assets/aws-live/arcus-aws-live-demo.srt)) · **Original submission walkthrough (5 min 40 s · 1080p):** [`submission/demo/arcus-demo.mp4`](submission/demo/arcus-demo.mp4) ([captions](submission/demo/arcus-demo.srt))
 >
-> Starts from a clean live-session `0` baseline → streams **20 parallel autonomous AI agents** (`finance`, `hr`, `customer_support`, `cloud_ops`, `security_investigator`, and unauthenticated red-team probes) plus a **50-agent concurrent multi-role burst** (`100` live mTLS calls in `4.63 s`, `0` errors, `0` HTTP 429s) → finishes with a full 6-tab SOC walkthrough and `zt-verify check` proof (`171 / 171` hash-chained records · `28` Ed25519 witness checkpoints verified).
+> Starts from a clean **`0`-state** AWS EC2 deployment → streams **76 legitimate calls across 5 least-privilege roles & 2 isolated MCP servers** (`/mcp/core`, `/mcp/hr`) → quarantines indirect prompt injection (`SIEM LOG-0005`), blocks **32 multi-vector attacks** pre-execution, and drives compromised Adaptive Trust straight to `RESTRICTED` → demonstrates **live 4-Eyes Ed25519 step-up** (`Alice 202` → `Alice duplicate 409 Conflict` → `Bob 200` signed receipt bound to `args_sha256` + `policy_digest`) → unleashes **20 real parallel autonomous Gemini 4 Hydrogen LLM subagents** live against AWS → catches a **1-byte audit edit** (`TAMPER DETECTED [MODIFIED] tampered.jsonl:3 seq=3`) → finishes with **live-spiking Grafana** & **Prometheus mTLS** (`arcus-broker 1/1 UP`).
 
 <table>
   <tr>
@@ -202,6 +202,7 @@ docker compose -f deploy/docker-compose.yml exec broker /usr/local/bin/zt-verify
 <summary>Additional interactive scenarios (Attack Theatre, Rug-Pull Pinning, Audit Tampering)</summary>
 
 ```bash
+sh scripts/demo-finals.sh --aws --auto --hydrogen  # Full 5-act AWS demo + 20 live Gemini 4 Hydrogen LLM subagents
 sh scripts/demo-theatre.sh              # 4 attack scenarios + live audit-tamper detection
 sh scripts/demo-pins.sh                 # Supply-chain tool rug-pull blocked -> Ed25519 re-approved live, zero restart
 sh scripts/demo-tamper.sh <audit-dir>   # Modify, delete, insert, reorder, and truncate verification

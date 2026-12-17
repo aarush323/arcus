@@ -412,6 +412,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
+	ch := s.store.subscribe()
+	defer s.store.unsubscribe(ch)
+	ach := s.approvals.subscribe()
+	defer s.approvals.unsubscribe(ach)
+
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -420,10 +425,6 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, ": connected\n\n")
 	flusher.Flush()
 
-	ch := s.store.subscribe()
-	defer s.store.unsubscribe(ch)
-	ach := s.approvals.subscribe()
-	defer s.approvals.unsubscribe(ach)
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 	for {
