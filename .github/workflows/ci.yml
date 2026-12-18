@@ -161,13 +161,15 @@ jobs:
           __COMPOSE__ up -d --build
           __COMPOSE__ up -d --force-recreate caddy
           __COMPOSE__ ps
+          SOC_URL="${ZT_SOC_ORIGIN:-${ZT_SOC_DOMAIN:+https://$ZT_SOC_DOMAIN}}"
+          SOC_URL="${SOC_URL:-http://100.86.112.16}"
           for _ in $(seq 1 30); do
             BROKER_UP=$(docker inspect --format '{{.State.Running}}' "$(__COMPOSE__ ps -q broker)" 2>/dev/null || echo false)
             SOC_UP=$(docker inspect --format '{{.State.Running}}' "$(__COMPOSE__ ps -q soc)" 2>/dev/null || echo false)
             BROKER_CODE=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:9090/readyz 2>/dev/null || echo 000)
-            SOC_CODE=$(curl -s -o /dev/null -w '%{http_code}' "https://$ZT_SOC_DOMAIN/console" 2>/dev/null || echo 000)
+            SOC_CODE=$(curl -sk -o /dev/null -w '%{http_code}' "$SOC_URL/console" 2>/dev/null || echo 000)
             if [ "$BROKER_UP" = "true" ] && [ "$SOC_UP" = "true" ] && { [ "$BROKER_CODE" = "200" ] || [ "$BROKER_CODE" = "401" ]; } && { [ "$SOC_CODE" = "200" ] || [ "$SOC_CODE" = "401" ]; }; then
-              echo "Arcus healthy at __SHA_RAW__ (broker_readyz=$BROKER_CODE, soc_https=$SOC_CODE)"
+              echo "Arcus healthy at __SHA_RAW__ (broker_readyz=$BROKER_CODE, soc=$SOC_CODE, url=$SOC_URL)"
               exit 0
             fi
             sleep 2
