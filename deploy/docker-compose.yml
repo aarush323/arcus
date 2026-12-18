@@ -306,6 +306,7 @@ services:
       ZT_AUDIT_WITNESS_SOCK: "/var/lib/zt/witness/sock/witness.sock"
       ZT_AUDIT_WITNESS_PUBKEY_PATH: "/var/lib/zt/public/witness.pub"
       ZT_AUDIT_WITNESS_ANCHOR_READ_DIR: "/var/lib/zt/witness/anchor"
+      ZT_AUDIT_INCLUDE_REDACTED_ARGS: "true"
       # Detectors (DETECT §10)
       ZT_DETECTORS: "all"
       ZT_MODELS_DIR: "/opt/zt/models"

@@ -90,6 +90,7 @@ type AuditInput struct {
 	ArtefactDigests map[string]string
 	StepUp          *StepUpRecord
 	ResultSHA256    string
+	ResultRedacted  map[string]string // optional DLP-redacted preview of final output delivered to agent
 	QuarantineSHA   string
 	TaintLabels     []string
 	LatencyUS       int64

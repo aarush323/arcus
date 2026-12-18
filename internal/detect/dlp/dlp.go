@@ -109,31 +109,31 @@ func (s *Scanner) Scan(path, text string, org *Org) []Hit {
 	return hits
 }
 
-// ScanKeyed finds findings that need the JSON path as context, not only the leaf text. A one-time code is one:
-// "123456" is ordinary data, "123456" under a key named otp, code, pin, totp or mfa is a second factor. The caller
-// passes the leaf path; ScanKeyed reports the keyed findings only, so Scan and its callers are unchanged.
+// ScanKeyed finds findings that need the JSON path as context, not only the leaf text.
+// One-time codes (otp/code/pin) and sensitive credential/PII field names (password, token,
+// secret, api_key, authorization, cvv, etc.) are marked RedactOnly so they are always masked
+// in audit previews and operator logs without altering policy or scoring verdicts.
 func (s *Scanner) ScanKeyed(path, text string) []Hit {
-	if !otpKey(path) {
-		return nil
-	}
 	v := strings.TrimSpace(text)
-	if !otpValue.MatchString(v) {
+	if v == "" {
 		return nil
 	}
-	// Report only the digits, so masking a longer value keeps its punctuation and length.
-	start := strings.Index(text, v)
-	if start < 0 {
-		return nil
+	if otpKey(path) && otpValue.MatchString(v) {
+		start := strings.Index(text, v)
+		if start < 0 {
+			return nil
+		}
+		return []Hit{{Kind: "otp", Span: core.Span{Path: path, Start: start, End: start + len(v)},
+			Hash: sha256.Sum256([]byte(v)), RedactOnly: true}}
 	}
-	return []Hit{{Kind: "otp", Span: core.Span{Path: path, Start: start, End: start + len(v)},
-		Hash: sha256.Sum256([]byte(v)), RedactOnly: true}}
+	if sensitiveKey(path) && !strings.HasPrefix(v, "[REDACTED") && v != "[redacted]" {
+		return []Hit{{Kind: "secret:sensitive_field", Span: core.Span{Path: path, Start: 0, End: len(text)},
+			Hash: sha256.Sum256([]byte(v)), RedactOnly: true}}
+	}
+	return nil
 }
 
-// otpKey reports whether the last named segment of a JSON path is a one-time-code key. The names are matched on the
-// normalised key (lower case, separators removed), so "otp", "OTP", "one_time_code", "verification-code" and
-// "mfaCode" all count, while "amount", "limit", "range_days" and "account_code" do not. Array indexes are skipped:
-// "$.otp[0]" and "$.details[0].pin" are keyed leaves too.
-func otpKey(path string) bool {
+func lastNamedSegment(path string) string {
 	key := strings.Map(func(r rune) rune {
 		switch r {
 		case '$', '[', ']', '"', '\'':
@@ -148,10 +148,50 @@ func otpKey(path string) bool {
 			continue // empty or a pure index such as "0"
 		}
 		seg = strings.ToLower(seg)
-		seg = strings.NewReplacer("_", "", "-", "", " ", "").Replace(seg)
-		return otpKeys[seg]
+		return strings.NewReplacer("_", "", "-", "", " ", "").Replace(seg)
+	}
+	return ""
+}
+
+// otpKey reports whether the last named segment of a JSON path is a one-time-code key. The names are matched on the
+// normalised key (lower case, separators removed), so "otp", "OTP", "one_time_code", "verification-code" and
+// "mfaCode" all count, while "amount", "limit", "range_days" and "account_code" do not. Array indexes are skipped:
+// "$.otp[0]" and "$.details[0].pin" are keyed leaves too.
+func otpKey(path string) bool {
+	return otpKeys[lastNamedSegment(path)]
+}
+
+// sensitiveKey reports whether the last named segment of a JSON path names a credential, secret,
+// auth header, or sensitive payment/identity attribute that must never appear in clear in previews.
+func sensitiveKey(path string) bool {
+	seg := lastNamedSegment(path)
+	if seg == "" {
+		return false
+	}
+	if sensitiveExactKeys[seg] {
+		return true
+	}
+	for _, sub := range sensitiveKeySubstrings {
+		if strings.Contains(seg, sub) {
+			return true
+		}
 	}
 	return false
+}
+
+var sensitiveExactKeys = map[string]bool{
+	"password": true, "passwd": true, "pwd": true, "passphrase": true,
+	"secret": true, "token": true, "jwt": true, "bearer": true,
+	"auth": true, "authorization": true, "cookie": true, "setcookie": true,
+	"credential": true, "credentials": true, "apikey": true, "accesskey": true,
+	"secretkey": true, "privatekey": true, "signingkey": true, "sessionid": true,
+	"cvv": true, "cvc": true, "ssn": true, "aadhaar": true, "pan": true, "iban": true,
+}
+
+var sensitiveKeySubstrings = []string{
+	"password", "passwd", "secret", "apikey", "accesskey", "privatekey",
+	"authtoken", "bearertoken", "refreshtoken", "idtoken", "sessiontoken",
+	"credential", "passphrase", "clientsecret",
 }
 
 // otpKeys are the key names, normalised, whose value is a one-time code.
@@ -227,15 +267,49 @@ func Kinds(hits []Hit) []string {
 	return out
 }
 
-// Mask replaces every hit span in text with a bracketed kind label, so a preview keeps its shape without the
+// Mask replaces every hit span in text with "[redacted]", so a preview keeps its shape without the
 // sensitive value. Overlapping hits are merged. Used for redacted audit previews and redacted operator logs
 // (AUDIT D1, PROXY D17); the matched value itself is never copied out.
 func Mask(text string, hits []Hit) string {
-	type span struct{ start, end int }
+	return maskWith(text, hits, false)
+}
+
+// MaskTyped replaces every hit span in text with a typed bracketed label such as
+// "[REDACTED:IN_AADHAAR]", "[REDACTED:EMAIL_ADDRESS]", "[REDACTED:SECRET:aws-access-token]", or "[REDACTED:OTP]".
+// Overlapping hits are merged (keeping the label of the earliest/outer span).
+func MaskTyped(text string, hits []Hit) string {
+	return maskWith(text, hits, true)
+}
+
+// FormatTag converts a Hit.Kind into a readable uppercase redaction placeholder tag.
+func FormatTag(kind string) string {
+	switch {
+	case strings.HasPrefix(kind, "pii:"):
+		return "[REDACTED:" + strings.ToUpper(strings.TrimPrefix(kind, "pii:")) + "]"
+	case strings.HasPrefix(kind, "secret:"):
+		return "[REDACTED:SECRET:" + strings.TrimPrefix(kind, "secret:") + "]"
+	case strings.HasPrefix(kind, "canary:"):
+		return "[REDACTED:CANARY]"
+	case kind == "otp":
+		return "[REDACTED:OTP]"
+	case kind == "marker":
+		return "[REDACTED:MARKER]"
+	case kind != "":
+		return "[REDACTED:" + strings.ToUpper(kind) + "]"
+	default:
+		return "[REDACTED]"
+	}
+}
+
+func maskWith(text string, hits []Hit, typed bool) string {
+	type span struct {
+		start, end int
+		kind       string
+	}
 	spans := make([]span, 0, len(hits))
 	for _, h := range hits {
 		if h.Span.Start >= 0 && h.Span.End > h.Span.Start && h.Span.End <= len(text) {
-			spans = append(spans, span{h.Span.Start, h.Span.End})
+			spans = append(spans, span{h.Span.Start, h.Span.End, h.Kind})
 		}
 	}
 	if len(spans) == 0 {
@@ -246,6 +320,10 @@ func Mask(text string, hits []Hit) string {
 		case a.start < b.start:
 			return -1
 		case a.start > b.start:
+			return 1
+		case a.end > b.end:
+			return -1
+		case a.end < b.end:
 			return 1
 		}
 		return 0
@@ -260,7 +338,11 @@ func Mask(text string, hits []Hit) string {
 			continue
 		}
 		b.WriteString(text[last:s.start])
-		b.WriteString("[redacted]")
+		if typed {
+			b.WriteString(FormatTag(s.kind))
+		} else {
+			b.WriteString("[redacted]")
+		}
 		last = s.end
 	}
 	b.WriteString(text[last:])

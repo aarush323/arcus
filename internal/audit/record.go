@@ -185,6 +185,7 @@ type Record struct {
 	Explanation       ExplanationRef    `json:"explanation"`
 	StepUp            *StepUpRef        `json:"step_up"`
 	ResultSHA256      string            `json:"result_sha256"`
+	ResultRedacted    map[string]string `json:"result_redacted,omitempty"`
 	QuarantineSHA256  string            `json:"quarantine_sha256"`
 	TaintLabels       []string          `json:"taint_labels"`
 	LatencyUS         int64             `json:"latency_us"`
@@ -384,6 +385,9 @@ func BuildRecord(
 		FailModeTriggered: in.FailMode,
 	}
 
+	if includeRedactedArgs && len(in.ResultRedacted) > 0 {
+		rec.ResultRedacted = sanitizeStringMap(in.ResultRedacted)
+	}
 	rec.OCSF = BuildOCSF(rec, productVersion)
 	if err := validateRecordUTF8(rec); err != nil {
 		return Record{}, err

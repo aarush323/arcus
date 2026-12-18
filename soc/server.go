@@ -222,6 +222,7 @@ func (s *Server) Handler() http.Handler {
 	app.HandleFunc("POST /api/policy/apply", s.handlePolicyApply)
 	app.HandleFunc("POST /api/policy/revert", s.handlePolicyRevert)
 	app.HandleFunc("/api/grafana-dashboard", s.handleGrafanaDashboard)
+	app.HandleFunc("POST /api/dlp/redact", s.handleDLPRedact)
 	app.HandleFunc("POST /api/approve", s.handleApprove)
 	app.HandleFunc("GET /api/approvals/pending", s.handleApprovalsPending)
 	app.HandleFunc("POST /api/approvals/{decision_id}/decide", s.handleApprovalDecide)

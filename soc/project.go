@@ -7,6 +7,8 @@
 package soc
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/aarush323/zscalerthon/internal/audit"
@@ -28,29 +30,33 @@ var knownFamilies = []string{
 
 // Event is the safe projection used by the live feed and the SSE stream.
 type Event struct {
-	StepUpOutcome    string   `json:"step_up_outcome,omitempty"`
-	MatchedRules     []string `json:"matched_rules,omitempty"`
-	LatencyUS        int64    `json:"latency_us,omitempty"`
-	Seq              int64    `json:"seq"`
-	TS               string   `json:"ts"`
-	Kind             string   `json:"kind"`
-	EventType        string   `json:"event_type"`
-	Agent            string   `json:"agent"`
-	Tool             string   `json:"tool"`
-	Server           string   `json:"server,omitempty"`
-	Decision         string   `json:"decision"`
-	Outcome          string   `json:"outcome"`
-	ResponseAction   string   `json:"response_action"`
-	TopSignal        string   `json:"top_signal"`
-	RiskMilli        int      `json:"risk_milli"`
-	TrustBeforeMilli int      `json:"trust_before_milli"`
-	TrustMilli       int      `json:"trust_milli"`
-	SignalCount      int      `json:"signal_count"`
-	Quarantined      bool     `json:"quarantined"`
+	StepUpOutcome    string            `json:"step_up_outcome,omitempty"`
+	MatchedRules     []string          `json:"matched_rules,omitempty"`
+	LatencyUS        int64             `json:"latency_us,omitempty"`
+	Seq              int64             `json:"seq"`
+	TS               string            `json:"ts"`
+	Kind             string            `json:"kind"`
+	EventType        string            `json:"event_type"`
+	Agent            string            `json:"agent"`
+	Tool             string            `json:"tool"`
+	Server           string            `json:"server,omitempty"`
+	Decision         string            `json:"decision"`
+	Outcome          string            `json:"outcome"`
+	ResponseAction   string            `json:"response_action"`
+	TopSignal        string            `json:"top_signal"`
+	RiskMilli        int               `json:"risk_milli"`
+	TrustBeforeMilli int               `json:"trust_before_milli"`
+	TrustMilli       int               `json:"trust_milli"`
+	SignalCount      int               `json:"signal_count"`
+	Quarantined      bool              `json:"quarantined"`
+	Summary          string            `json:"summary,omitempty"`
+	ArgsPreview      map[string]string `json:"args_preview,omitempty"`
+	RedactedEntities []string          `json:"redacted_entities,omitempty"`
 }
 
-// ToolView is the structural, redacted description of a tool call. ArgsShape
-// contains leaf types and lengths only; args_redacted is deliberately omitted.
+// ToolView is the structural, DLP-scrubbed description of a tool call. ArgsShape
+// contains leaf types and lengths; ArgsPreview carries DLP-redacted previews
+// re-scrubbed by the SOC's DLP engine so raw secrets or PII are never served.
 type ToolView struct {
 	Name          string            `json:"name"`
 	Server        string            `json:"server,omitempty"`
@@ -59,6 +65,7 @@ type ToolView struct {
 	ResourceURI   string            `json:"resource_uri"`
 	DefHash       string            `json:"def_hash"`
 	ArgsShape     map[string]string `json:"args_shape"`
+	ArgsPreview   map[string]string `json:"args_preview,omitempty"`
 }
 
 // SignalView is one detector finding plus the (redacted) field paths it
@@ -123,31 +130,71 @@ type StageView struct {
 	RespDetect int64 `json:"resp_detect"`
 }
 
+// ChainProofView exposes the cryptographic integrity digests linking one audit
+// record to the tamper-evident SHA-256 chain without revealing any raw payloads.
+type ChainProofView struct {
+	RecordSHA256           string `json:"record_sha256,omitempty"`
+	PrevRecordSHA256       string `json:"prev_record_sha256,omitempty"`
+	ArgsDigestSHA256       string `json:"args_digest_sha256,omitempty"`
+	ResultDigestSHA256     string `json:"result_digest_sha256,omitempty"`
+	QuarantineDigestSHA256 string `json:"quarantine_digest_sha256,omitempty"`
+	ToolPinSHA256          string `json:"tool_pin_sha256,omitempty"`
+	PolicyBundleDigest     string `json:"policy_bundle_digest,omitempty"`
+	MCPMethod              string `json:"mcp_method,omitempty"`
+	UpstreamIsError        bool   `json:"upstream_is_error,omitempty"`
+	Scheme                 string `json:"scheme,omitempty"`
+}
+
+// RedactionStepView describes how DLP/PII redaction ran on one argument field.
+type RedactionStepView struct {
+	FieldPath     string   `json:"field_path"`
+	Shape         string   `json:"shape,omitempty"`
+	Entities      []string `json:"entities,omitempty"`
+	Action        string   `json:"action"`
+	RedactedValue string   `json:"redacted_value,omitempty"`
+}
+
+// AgentResponseView shows what the calling agent actually received after
+// broker enforcement (clean result, sanitized output, withheld marker, or refusal).
+type AgentResponseView struct {
+	Delivery         string            `json:"delivery"`
+	UpstreamCalled   bool              `json:"upstream_called"`
+	RedactionApplied bool              `json:"redaction_applied"`
+	Quarantined      bool              `json:"quarantined"`
+	Summary          string            `json:"summary"`
+	ResultPreview    map[string]string `json:"result_preview,omitempty"`
+	WireJSON         string            `json:"wire_json,omitempty"`
+}
+
 // RecordDetail is the complete safe projection of one audit record.
 type RecordDetail struct {
-	Seq              int64             `json:"seq"`
-	TS               string            `json:"ts"`
-	Kind             string            `json:"kind"`
-	EventType        string            `json:"event_type"`
-	Decision         string            `json:"decision"`
-	Outcome          string            `json:"outcome"`
-	ResponseAction   string            `json:"response_action"`
-	Agent            string            `json:"agent"`
-	RiskMilli        int               `json:"risk_milli"`
-	TrustBeforeMilli int               `json:"trust_before_milli"`
-	TrustMilli       int               `json:"trust_milli"`
-	LatencyUS        int64             `json:"latency_us"`
-	FailMode         string            `json:"fail_mode"`
-	ResultSHA256     string            `json:"result_sha256"`
-	QuarantineSHA256 string            `json:"quarantine_sha256"`
-	TaintLabels      []string          `json:"taint_labels"`
-	Tool             *ToolView         `json:"tool"`
-	Explanation      ExplanationView   `json:"explanation"`
-	Signals          []SignalView      `json:"signals"`
-	Policy           PolicyView        `json:"policy"`
-	PolicyReload     *PolicyReloadView `json:"policy_reload"`
-	StepUp           *StepUpView       `json:"step_up"`
-	StageUS          StageView         `json:"stage_us"`
+	Seq              int64               `json:"seq"`
+	TS               string              `json:"ts"`
+	Kind             string              `json:"kind"`
+	EventType        string              `json:"event_type"`
+	Decision         string              `json:"decision"`
+	Outcome          string              `json:"outcome"`
+	ResponseAction   string              `json:"response_action"`
+	Agent            string              `json:"agent"`
+	RiskMilli        int                 `json:"risk_milli"`
+	TrustBeforeMilli int                 `json:"trust_before_milli"`
+	TrustMilli       int                 `json:"trust_milli"`
+	LatencyUS        int64               `json:"latency_us"`
+	FailMode         string              `json:"fail_mode"`
+	ResultSHA256     string              `json:"result_sha256"`
+	QuarantineSHA256 string              `json:"quarantine_sha256"`
+	TaintLabels      []string            `json:"taint_labels"`
+	RedactedEntities []string            `json:"redacted_entities,omitempty"`
+	Tool             *ToolView           `json:"tool"`
+	Explanation      ExplanationView     `json:"explanation"`
+	Signals          []SignalView        `json:"signals"`
+	Policy           PolicyView          `json:"policy"`
+	PolicyReload     *PolicyReloadView   `json:"policy_reload"`
+	StepUp           *StepUpView         `json:"step_up"`
+	StageUS          StageView           `json:"stage_us"`
+	ChainProof       *ChainProofView     `json:"chain_proof,omitempty"`
+	RedactionSteps   []RedactionStepView `json:"redaction_steps,omitempty"`
+	AgentResponse    *AgentResponseView  `json:"agent_response,omitempty"`
 }
 
 // OutcomeCounts is the decision mix for one agent and one time window.
@@ -300,10 +347,14 @@ func projectEvent(r audit.Record) Event {
 		}
 	}
 	tool, server := "", ""
+	var argsPreview map[string]string
+	var redactedEntities []string
 	if r.Tool != nil {
 		tool = r.Tool.Name
 		server = r.Tool.Server
+		argsPreview, redactedEntities = scrubArgsPreview(r.Tool.ArgsRedacted, 4, 96)
 	}
+	redactedEntities = mergeEntities(redactedEntities, extractSignalEntities(r.Signals))
 	approval := ""
 	if r.StepUp != nil {
 		approval = r.StepUp.Outcome
@@ -327,6 +378,9 @@ func projectEvent(r audit.Record) Event {
 		TrustMilli:       r.TrustMilli,
 		SignalCount:      len(r.Signals),
 		Quarantined:      r.QuarantineSHA256 != "",
+		Summary:          truncateRunesSOC(r.Explanation.Summary, 140),
+		ArgsPreview:      argsPreview,
+		RedactedEntities: redactedEntities,
 	}
 }
 
@@ -375,11 +429,14 @@ func projectRecord(r audit.Record) RecordDetail {
 			RespDetect: r.StageUS.RespDetect,
 		},
 	}
+	var redactedEntities []string
 	if r.Tool != nil {
 		shape := make(map[string]string, len(r.Tool.ArgsShape))
 		for path, shapeDesc := range r.Tool.ArgsShape {
 			shape[path] = shapeDesc
 		}
+		var preview map[string]string
+		preview, redactedEntities = scrubArgsPreview(r.Tool.ArgsRedacted, 0, 256)
 		d.Tool = &ToolView{
 			Name:          r.Tool.Name,
 			Server:        r.Tool.Server,
@@ -388,8 +445,10 @@ func projectRecord(r audit.Record) RecordDetail {
 			ResourceURI:   r.Tool.ResourceURI,
 			DefHash:       r.Tool.DefHash,
 			ArgsShape:     shape,
+			ArgsPreview:   preview,
 		}
 	}
+	d.RedactedEntities = mergeEntities(redactedEntities, extractSignalEntities(r.Signals))
 	for _, s := range r.Signals {
 		d.Signals = append(d.Signals, SignalView{
 			ID:              s.ID,
@@ -423,7 +482,237 @@ func projectRecord(r audit.Record) RecordDetail {
 			LatencyUS:    r.StepUp.LatencyUS,
 		}
 	}
+	d.ChainProof = buildChainProof(r)
+	if d.Tool != nil {
+		d.RedactionSteps = buildRedactionSteps(d.Tool.ArgsShape, d.Tool.ArgsPreview)
+	}
+	resultPrev, resultEnts := scrubArgsPreview(r.ResultRedacted, 0, 512)
+	if len(resultEnts) > 0 {
+		d.RedactedEntities = mergeEntities(d.RedactedEntities, resultEnts)
+	}
+	d.AgentResponse = buildAgentResponse(r, resultPrev, d.RedactedEntities)
 	return d
+}
+
+func buildChainProof(r audit.Record) *ChainProofView {
+	cp := &ChainProofView{
+		ResultDigestSHA256:     r.ResultSHA256,
+		QuarantineDigestSHA256: r.QuarantineSHA256,
+		PolicyBundleDigest:     r.Policy.BundleDigest,
+		MCPMethod:              r.MCPMethod,
+		UpstreamIsError:        r.UpstreamIsError,
+		Scheme:                 "RFC 8785 Canonical JSON · SHA-256 Chain · Ed25519 Witness Checkpoint",
+	}
+	if !r.Hash.IsZero() {
+		cp.RecordSHA256 = r.Hash.String()
+	}
+	if r.PrevHash != nil && !r.PrevHash.IsZero() {
+		cp.PrevRecordSHA256 = r.PrevHash.String()
+	} else if r.Seq <= 1 {
+		cp.PrevRecordSHA256 = "GENESIS (initial chain record)"
+	}
+	if r.Tool != nil {
+		cp.ArgsDigestSHA256 = r.Tool.ArgsSHA256
+		cp.ToolPinSHA256 = r.Tool.DefHash
+	}
+	return cp
+}
+
+func buildRedactionSteps(shape, preview map[string]string) []RedactionStepView {
+	keySet := make(map[string]struct{}, len(shape)+len(preview))
+	for k := range shape {
+		keySet[k] = struct{}{}
+	}
+	for k := range preview {
+		keySet[k] = struct{}{}
+	}
+	if len(keySet) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(keySet))
+	for k := range keySet {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
+	steps := make([]RedactionStepView, 0, len(keys))
+	for _, k := range keys {
+		val, hasPrev := preview[k]
+		var ents []string
+		if hasPrev {
+			seen := make(map[string]struct{})
+			for _, m := range reRedactedTag.FindAllStringSubmatch(val, -1) {
+				if len(m) > 1 && m[1] != "" {
+					if _, ok := seen[m[1]]; !ok {
+						seen[m[1]] = struct{}{}
+						ents = append(ents, m[1])
+					}
+				}
+			}
+			slices.Sort(ents)
+		}
+		action := "SHAPE_ONLY"
+		if hasPrev {
+			if len(ents) > 0 || strings.Contains(val, "[redacted]") {
+				action = "DLP_MASKED"
+			} else {
+				action = "CLEAN_PASS"
+			}
+		}
+		steps = append(steps, RedactionStepView{
+			FieldPath:     k,
+			Shape:         shape[k],
+			Entities:      ents,
+			Action:        action,
+			RedactedValue: val,
+		})
+	}
+	return steps
+}
+
+func buildAgentResponse(r audit.Record, resultPrev map[string]string, redactedEnts []string) *AgentResponseView {
+	upstreamCalled := r.Outcome == "executed" || r.StageUS.Upstream > 0
+	quarantined := r.QuarantineSHA256 != ""
+	redactionApplied := len(redactedEnts) > 0 || r.ResponseAction == "sanitize" || r.ResponseAction == "withhold" || quarantined
+
+	isSystem := r.Kind != "call_completed" && r.Kind != "call_refused" && r.Kind != "call_dispatched"
+	if isSystem {
+		return nil
+	}
+
+	ar := &AgentResponseView{
+		UpstreamCalled:   upstreamCalled,
+		RedactionApplied: redactionApplied,
+		Quarantined:      quarantined,
+		ResultPreview:    resultPrev,
+	}
+
+	toolName := ""
+	if r.Tool != nil {
+		toolName = r.Tool.Name
+	}
+	topSig := ""
+	if len(r.Signals) > 0 {
+		topSig = r.Signals[0].ID
+		if topSig == "" {
+			topSig = r.Signals[0].Detector
+		}
+	}
+
+	var envelope map[string]any
+	switch {
+	case r.Decision == "BLOCK" && !upstreamCalled:
+		ar.Delivery = "refused_pre_exec"
+		ar.Summary = "Blocked pre-execution. Upstream MCP tool was never invoked; agent received a structured broker refusal."
+		reason := r.Explanation.Summary
+		if reason == "" {
+			reason = "Tool call refused by Arcus security broker."
+		}
+		envelope = map[string]any{
+			"jsonrpc": "2.0",
+			"result": map[string]any{
+				"isError": true,
+				"content": []map[string]any{{
+					"type": "text",
+					"text": "[ARCUS BLOCKED PRE-EXEC] " + reason,
+				}},
+				"_arcus": map[string]any{
+					"decision":          "BLOCK",
+					"upstream_executed": false,
+					"tool":              toolName,
+					"matched_rules":     nonNilStrings(r.Policy.MatchedRules),
+					"top_signal":        topSig,
+					"redacted_entities": nonNilStrings(redactedEnts),
+				},
+			},
+		}
+	case r.ResponseAction == "withhold" || (r.Decision == "BLOCK" && upstreamCalled):
+		ar.Delivery = "withheld"
+		ar.Summary = "Upstream response failed post-execution inspection and was withheld into the quarantine vault; raw output was never delivered to the agent."
+		envelope = map[string]any{
+			"jsonrpc": "2.0",
+			"result": map[string]any{
+				"isError": true,
+				"content": []map[string]any{{
+					"type": "text",
+					"text": "[QUARANTINED: tool result withheld by Arcus security broker" + formatReasonSuffix(topSig) + "]",
+				}},
+				"_arcus": map[string]any{
+					"decision":          r.Decision,
+					"response_action":   "withhold",
+					"quarantine_sha256": r.QuarantineSHA256,
+					"taint_labels":      nonNilStrings(r.TaintLabels),
+				},
+			},
+		}
+	case r.ResponseAction == "sanitize":
+		ar.Delivery = "sanitized_and_delivered"
+		ar.Summary = "Upstream response contained untrusted/sensitive spans. Broker sanitized & purified the payload inline, quarantined the raw original, and delivered the safe result."
+		content := any("[SANITIZED & PURIFIED BY BROKER — sensitive/injected spans replaced]")
+		if len(resultPrev) > 0 {
+			content = resultPrev
+		}
+		envelope = map[string]any{
+			"jsonrpc": "2.0",
+			"result": map[string]any{
+				"isError": false,
+				"content": content,
+				"_arcus": map[string]any{
+					"decision":          r.Decision,
+					"response_action":   "sanitize",
+					"result_sha256":     r.ResultSHA256,
+					"quarantine_sha256": r.QuarantineSHA256,
+					"taint_labels":      nonNilStrings(r.TaintLabels),
+				},
+			},
+		}
+	case r.UpstreamIsError || r.Outcome == "upstream_error" || r.Outcome == "timeout":
+		ar.Delivery = "upstream_error"
+		ar.Summary = "Upstream MCP tool returned an error or timed out; broker sanitized upstream error details before replying to the agent."
+		envelope = map[string]any{
+			"jsonrpc": "2.0",
+			"error": map[string]any{
+				"code":    -32000,
+				"message": "Upstream tool error (sanitized by broker)",
+				"data":    map[string]any{"outcome": r.Outcome, "tool": toolName},
+			},
+		}
+	default:
+		ar.Delivery = "delivered"
+		ar.Summary = "Tool executed and passed all request & response guards; clean output was delivered to the agent."
+		content := any(map[string]any{
+			"status":        "delivered_clean",
+			"result_sha256": r.ResultSHA256,
+			"note":          "Enable ZT_AUDIT_INCLUDE_REDACTED_ARGS=true for live redacted response field previews",
+		})
+		if len(resultPrev) > 0 {
+			content = resultPrev
+		}
+		envelope = map[string]any{
+			"jsonrpc": "2.0",
+			"result": map[string]any{
+				"isError": false,
+				"content": content,
+				"_arcus": map[string]any{
+					"decision":        r.Decision,
+					"response_action": r.ResponseAction,
+					"result_sha256":   r.ResultSHA256,
+					"taint_labels":    nonNilStrings(r.TaintLabels),
+				},
+			},
+		}
+	}
+	if raw, err := json.MarshalIndent(envelope, "", "  "); err == nil {
+		ar.WireJSON = string(raw)
+	}
+	return ar
+}
+
+func formatReasonSuffix(sig string) string {
+	if sig == "" {
+		return ""
+	}
+	return ", reason: " + sig
 }
 
 // signalFieldPaths returns the safe field paths a signal is associated with:
@@ -446,6 +735,61 @@ func nonNilStrings(in []string) []string {
 	}
 	out := make([]string, len(in))
 	copy(out, in)
+	return out
+}
+
+func extractSignalEntities(signals []audit.SignalRef) []string {
+	if len(signals) == 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(ent string) {
+		if ent == "" {
+			return
+		}
+		if _, ok := seen[ent]; ok {
+			return
+		}
+		seen[ent] = struct{}{}
+		out = append(out, ent)
+	}
+	for _, s := range signals {
+		for _, tok := range strings.FieldsFunc(s.EvidenceSummary+" "+s.ID+" "+s.Detector, func(r rune) bool {
+			return r == ' ' || r == ',' || r == ';' || r == '(' || r == ')' || r == '[' || r == ']' || r == '"' || r == '\''
+		}) {
+			if strings.HasPrefix(tok, "pii:") {
+				add(strings.ToUpper(strings.TrimPrefix(tok, "pii:")))
+			} else if strings.HasPrefix(tok, "secret:") {
+				add("SECRET:" + strings.TrimPrefix(tok, "secret:"))
+			} else if strings.HasPrefix(tok, "canary:") {
+				add("CANARY")
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func mergeEntities(a, b []string) []string {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(a)+len(b))
+	out := make([]string, 0, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, v := range list {
+			if v == "" {
+				continue
+			}
+			if _, ok := seen[v]; ok {
+				continue
+			}
+			seen[v] = struct{}{}
+			out = append(out, v)
+		}
+	}
+	slices.Sort(out)
 	return out
 }
 

@@ -415,3 +415,15 @@ func (e *Engine) RedactKeyed(path, text string) string {
 	hits = append(hits, e.dlp.ScanKeyed(path, text)...)
 	return dlp.Mask(text, hits)
 }
+
+// RedactKeyedTyped is like RedactKeyed, but replaces each matched span with a typed placeholder such as
+// "[REDACTED:IN_AADHAAR]" or "[REDACTED:EMAIL_ADDRESS]" so audit previews show what was redacted without
+// exposing any sensitive value.
+func (e *Engine) RedactKeyedTyped(path, text string) string {
+	if e.dlp == nil || text == "" {
+		return text
+	}
+	hits := e.dlp.Scan(path, text, nil)
+	hits = append(hits, e.dlp.ScanKeyed(path, text)...)
+	return dlp.MaskTyped(text, hits)
+}

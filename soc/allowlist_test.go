@@ -29,10 +29,20 @@ var allowedJSONKeys = map[string]bool{
 	"quarantine_sha256": true, "taint_labels": true, "explanation": true,
 	"signals": true, "policy": true, "policy_reload": true, "step_up": true, "step_up_outcome": true,
 	"stage_us": true,
+	// chain proof, redaction steps & agent response
+	"chain_proof": true, "record_sha256": true, "prev_record_sha256": true,
+	"args_digest_sha256": true, "result_digest_sha256": true, "quarantine_digest_sha256": true,
+	"tool_pin_sha256": true, "policy_bundle_digest": true, "mcp_method": true,
+	"upstream_is_error": true, "scheme": true,
+	"redaction_steps": true, "field_path": true, "shape": true, "entities": true,
+	"action": true, "redacted_value": true,
+	"agent_response": true, "delivery": true, "upstream_called": true,
+	"redaction_applied": true, "result_preview": true, "wire_json": true,
 	// tool / signal / explanation / policy views
 	"name": true, "effect": true, "resource_class": true, "resource_uri": true,
 	"server":   true, // multi-MCP upstream label from tool.server, never an upstream URL or credential
-	"def_hash": true, "args_shape": true, "id": true, "detector": true,
+	"def_hash": true, "args_shape": true, "args_preview": true, "redacted_entities": true,
+	"id": true, "detector": true,
 	"stage": true, "score_milli": true, "owasp": true, "atlas": true,
 	"evidence_summary": true, "field_paths": true, "summary": true,
 	"remediation": true, "template_id": true, "bundle_version": true,
@@ -100,8 +110,8 @@ func TestViewTypesOnlyExposeAllowedFields(t *testing.T) {
 	walk(reflect.TypeOf(Event{}))
 }
 
-// TestToolServerIsProjected: the multi-MCP upstream label is projected as tool.server, and nothing else about the
-// upstream — arguments, digests, credentials — travels with it.
+// TestToolServerIsProjected: the multi-MCP upstream label is projected as tool.server,
+// args_preview is DLP-scrubbed so secrets/PII never leak, and args_sha256 is never served.
 func TestToolServerIsProjected(t *testing.T) {
 	r := audit.Record{
 		Seq:       7,
@@ -110,10 +120,15 @@ func TestToolServerIsProjected(t *testing.T) {
 		Principal: audit.PrincipalRef{AgentID: "finance"},
 		Decision:  "ALLOW",
 		Tool: &audit.ToolRef{
-			Name:         "ledger_query",
-			Server:       "core",
-			ArgsSHA256:   strings.Repeat("9", 64),
-			ArgsRedacted: map[string]string{"body": "RAW_ARGUMENT_DO_NOT_SERVE"},
+			Name:       "ledger_query",
+			Server:     "core",
+			ArgsSHA256: strings.Repeat("9", 64),
+			ArgsRedacted: map[string]string{
+				"$.body":          "Email priya.sharma@acme.in with token ghp_a1B2c3D4e5a1B2c3D4e5a1B2c3D4e5f6G7h8",
+				"$.password":      "hunter2-custom-secret",
+				"$.api_key":       "acme-internal-custom-key-99",
+				"$.authorization": "Bearer eyJhbGciOiJFZERTQSJ9.supersecretpayload",
+			},
 		},
 	}
 	ev := projectEvent(r)
@@ -124,12 +139,26 @@ func TestToolServerIsProjected(t *testing.T) {
 	if detail.Tool == nil || detail.Tool.Name != "ledger_query" || detail.Tool.Server != "core" {
 		t.Fatalf("record tool view = %+v, want server projected", detail.Tool)
 	}
+	if got := detail.Tool.ArgsPreview["$.body"]; !strings.Contains(got, "[REDACTED:EMAIL_ADDRESS]") {
+		t.Fatalf("args_preview did not redact email: %q", got)
+	}
+	if detail.ChainProof == nil || detail.ChainProof.ArgsDigestSHA256 != strings.Repeat("9", 64) {
+		t.Fatalf("chain_proof missing args_digest_sha256: %+v", detail.ChainProof)
+	}
 	for _, body := range []any{ev, detail} {
 		raw, err := json.Marshal(body)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, forbidden := range []string{"RAW_ARGUMENT_DO_NOT_SERVE", "args_sha256", strings.Repeat("9", 64)} {
+		for _, forbidden := range []string{
+			"priya.sharma@acme.in",
+			"ghp_a1B2c3D4e5a1B2c3D4e5a1B2c3D4e5f6G7h8",
+			"hunter2-custom-secret",
+			"acme-internal-custom-key-99",
+			"supersecretpayload",
+			"args_sha256",
+			"args_redacted",
+		} {
 			if strings.Contains(string(raw), forbidden) {
 				t.Fatalf("projection leaked %q: %s", forbidden, raw)
 			}

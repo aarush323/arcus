@@ -671,6 +671,180 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
 }
 .pki-ta::placeholder { color: var(--fg4); }
 #v-logs .scroll { max-height:calc(100vh - 225px)!important; min-height:260px; }
+
+/* PII / DLP redaction tags, input previews & interactive lab */
+.pii-tag {
+  display: inline-block; padding: 1px 6px; margin: 0 1px; border-radius: 4px;
+  font: 650 11px/1.35 var(--mono); letter-spacing: .01em; vertical-align: baseline;
+  background: var(--monitor-bg); color: var(--monitor); border: 1px solid var(--monitor-bd);
+}
+.pii-tag.sec { background: var(--block-bg); color: var(--block); border-color: var(--block-bd); }
+.pii-tag.otp { background: var(--stepup-bg); color: var(--stepup); border-color: var(--stepup-bd); }
+.pii-pills { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.pii-pill {
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 999px;
+  font: 620 10.5px/1.4 var(--mono); background: var(--monitor-bg); color: var(--monitor); border: 1px solid var(--monitor-bd);
+}
+.pii-pill.sec { background: var(--block-bg); color: var(--block); border-color: var(--block-bd); }
+.feed-preview {
+  display: block; margin-top: 3px; padding: 2px 6px; border-radius: 4px;
+  background: var(--s2); border: 1px solid var(--line);
+  font: 500 11px/1.35 var(--mono); color: var(--fg2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 310px;
+}
+.arg-list { display: grid; gap: 8px; }
+.arg-item {
+  padding: 9px 11px; border-radius: 8px; border: 1px solid var(--line); background: var(--s2);
+  display: grid; gap: 5px;
+}
+.arg-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.arg-key { font: 650 12px/1.3 var(--mono); color: var(--fg); }
+.arg-shape { font: 500 11px/1.3 var(--mono); color: var(--fg3); padding: 1px 6px; border-radius: 4px; background: var(--s3); border: 1px solid var(--line); }
+.arg-val { font: 500 12px/1.55 var(--mono); color: var(--fg2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dlp-lab { display: grid; gap: 12px; }
+.dlp-presets { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.dlp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 900px) { .dlp-grid { grid-template-columns: 1fr; } }
+.dlp-col { display: grid; gap: 8px; align-content: start; }
+.dlp-box {
+  min-height: 92px; padding: 10px 12px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--s2);
+  font: 500 12px/1.6 var(--mono); color: var(--fg);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.dlp-hl {
+  padding: 1px 3px; border-radius: 3px;
+  background: var(--block-bg); color: var(--block); border-bottom: 1.5px solid var(--block);
+  font-weight: 650;
+}
+.dlp-hl.pii { background: var(--monitor-bg); color: var(--monitor); border-bottom-color: var(--monitor); }
+.dlp-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font: 500 11.5px/1.4 var(--mono); color: var(--fg2); }
+.tel-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.tel-dlp-strip {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
+  padding: 8px 11px; border-radius: 8px; border: 1px solid var(--line); background: var(--s2);
+  margin-bottom: 10px; font: 500 11.5px/1.4 var(--mono); color: var(--fg2);
+}
+
+/* Deep Per-Request Forensic Workbench */
+.record-details {
+  border-top: 2px solid var(--accent);
+  background: var(--s1-solid);
+  box-shadow: inset 0 1px 0 var(--line);
+  scroll-margin-top: 76px;
+}
+#dlpLabPanel { scroll-margin-top: 76px; }
+.record-details .db {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px;
+}
+.dh { flex-wrap: wrap; align-items: center; background: var(--s2); }
+.dh-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dh-acts { margin-left: auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.rflow-wrap {
+  border: 1px solid var(--line); border-radius: 10px; background: var(--s2);
+  padding: 12px 14px 10px; display: grid; gap: 8px;
+}
+.rflow-hd { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.rflow-hd strong { font: 650 12px/1.2 var(--sans); letter-spacing: .04em; text-transform: uppercase; color: var(--fg2); }
+.rflow-svg { display: block; width: 100%; height: auto; overflow: visible; }
+.rf-node { cursor: pointer; transition: opacity .15s, transform .15s; }
+.rf-node:hover rect.rf-box { stroke-width: 2.2; }
+.rf-node.rf-pulse rect.rf-box { stroke-width: 2.8; filter: drop-shadow(0 0 8px var(--accent)); }
+.rf-wire { fill: none; stroke-width: 2; }
+.rf-wire.rf-anim { stroke-dasharray: 6 4; animation: rfflow 1.1s linear infinite; }
+@keyframes rfflow { to { stroke-dashoffset: -20; } }
+.dtabs {
+  display: flex; gap: 6px; flex-wrap: wrap; padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.dtab {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--s2); color: var(--fg2);
+  font: 600 12px/1.2 var(--sans); cursor: pointer; transition: all .12s;
+}
+.dtab:hover { background: var(--s3); color: var(--fg); border-color: var(--line2); }
+.dtab.on { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.dtab .dt-cnt {
+  padding: 1px 6px; border-radius: 999px; font: 650 10.5px/1.3 var(--mono);
+  background: var(--s3); color: var(--fg2);
+}
+.dtab.on .dt-cnt { background: rgba(255,255,255,.22); color: var(--bg); }
+.dpane { display: none; gap: 14px; }
+.dpane.on { display: grid; }
+.dgrid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 920px) { .dgrid2 { grid-template-columns: 1fr; } }
+.enforce-pipe {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--s2);
+  font: 600 11.5px/1.3 var(--mono); color: var(--fg2);
+}
+.ep-step {
+  padding: 3px 8px; border-radius: 6px; background: var(--s1-solid); border: 1px solid var(--line2);
+  color: var(--fg);
+}
+.ep-step.active { background: var(--monitor-bg); color: var(--monitor); border-color: var(--monitor-bd); }
+.ep-arr { color: var(--fg4); }
+.out-banner {
+  padding: 12px 14px; border-radius: 9px; border: 1px solid var(--line2);
+  background: var(--s2); display: grid; gap: 8px;
+}
+.out-banner.delivered { border-left: 4px solid var(--allow); }
+.out-banner.sanitized_and_delivered { border-left: 4px solid var(--monitor); }
+.out-banner.withheld, .out-banner.refused_pre_exec, .out-banner.upstream_error { border-left: 4px solid var(--block); }
+.out-flags { display: flex; flex-wrap: wrap; gap: 8px; }
+.out-flag {
+  padding: 3px 8px; border-radius: 6px; font: 620 11px/1.35 var(--mono);
+  border: 1px solid var(--line2); background: var(--s1-solid); color: var(--fg2);
+}
+.out-flag.ok { background: var(--allow-bg); color: var(--allow); border-color: var(--allow-bd); }
+.out-flag.warn { background: var(--monitor-bg); color: var(--monitor); border-color: var(--monitor-bd); }
+.out-flag.bad { background: var(--block-bg); color: var(--block); border-color: var(--block-bd); }
+.wire-pre {
+  margin: 0; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--code-bg); color: var(--code-fg);
+  font: 500 11.5px/1.55 var(--mono); overflow: auto; max-height: 360px;
+  white-space: pre-wrap; word-break: break-word;
+}
+.chain-viz {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; align-items: center;
+  padding: 12px 14px; border-radius: 9px; border: 1px solid var(--line); background: var(--s2);
+}
+@media (max-width: 820px) { .chain-viz { grid-template-columns: 1fr; } }
+.chain-node {
+  padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line2); background: var(--s1-solid);
+  display: grid; gap: 5px;
+}
+.chain-node.cur { border-color: var(--allow); box-shadow: 0 0 0 1px var(--allow-bd); }
+.chain-hash { font: 550 11px/1.4 var(--mono); color: var(--fg2); word-break: break-all; }
+.chain-arrow { text-align: center; font: 650 11px/1.3 var(--mono); color: var(--allow); padding: 4px 6px; }
+.hash-list { display: grid; gap: 7px; }
+.hash-row {
+  display: grid; grid-template-columns: 195px minmax(0, 1fr) auto; gap: 10px; align-items: center;
+  padding: 8px 11px; border-radius: 7px; border: 1px solid var(--line); background: var(--s2);
+  font: 500 11.5px/1.4 var(--mono);
+}
+@media (max-width: 760px) { .hash-row { grid-template-columns: 1fr; gap: 4px; } }
+.hash-row .hk { color: var(--fg3); font-family: var(--sans); font-weight: 600; font-size: 12px; }
+.hash-row .hv { color: var(--fg); word-break: break-all; }
+.red-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+.red-tbl th, .red-tbl td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+.red-tbl th { font: 650 11px/1.2 var(--sans); text-transform: uppercase; letter-spacing: .04em; color: var(--fg3); background: var(--s2); }
+.red-tbl td { font-family: var(--mono); color: var(--fg2); }
+.dstat-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 780px) { .dstat-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.dstat {
+  padding: 9px 11px; border-radius: 8px; border: 1px solid var(--line); background: var(--s2);
+  display: grid; gap: 3px;
+}
+.dstat span { font: 600 10.5px/1.2 var(--sans); text-transform: uppercase; letter-spacing: .05em; color: var(--fg3); }
+.dstat b { font: 680 13.5px/1.3 var(--mono); color: var(--fg); }
+.hash-row .hv { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hash-row.expanded .hv { white-space: normal; word-break: break-all; }
+.dlink {
+  background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer;
+  font: 600 11.5px/1.2 var(--sans); text-decoration: none;
+}
+.dlink:hover { text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -707,6 +881,7 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
         <p id="pageSub">Real-time MCP enforcement from the signed audit stream.</p>
       </div>
       <div class="gb-right">
+        <button type="button" class="btn" id="btnPiiLab" title="Open Live PII & Secret Redaction Lab">PII Lab</button>
         <button type="button" class="btn sess" id="btnLiveSess">Start live session</button>
         <button type="button" class="btn" id="btnFullHist" style="display:none">Show full history</button>
         <span class="chip"><span class="dot ok live"></span><b id="cStream">live</b> · <span id="cFresh">syncing</span></span>
@@ -841,15 +1016,16 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
                 <button type="button" data-f="stepup" aria-pressed="false">Step-up</button>
                 <button type="button" data-f="monitor" aria-pressed="false">Monitor</button>
                 <button type="button" data-f="allow" aria-pressed="false">Allow</button>
+                <button type="button" data-f="dlp" aria-pressed="false">PII / DLP</button>
                 <button type="button" data-f="quarantine" aria-pressed="false">Quarantine</button>
                 <button type="button" data-f="info" aria-pressed="false">System</button>
               </div>
               <button type="button" class="btn" id="pauseFeed" aria-pressed="false">Pause log</button>
-              <input class="search" id="feedSearch" type="search" placeholder="Search record, agent, tool or rule…" aria-label="Filter feed">
+              <input class="search" id="feedSearch" type="search" placeholder="Search record, agent, tool, PII or input…" aria-label="Filter feed">
             </div>
             <div class="scroll" style="max-height:460px">
               <table class="feed" aria-label="Event log">
-                <thead><tr><th>Time (UTC)</th><th>Decision</th><th>Operation</th><th>Agent</th><th>Policy rule / signal</th><th>Outcome</th><th class="r">Duration</th></tr></thead>
+                <thead><tr><th>Time (UTC)</th><th>Decision</th><th>Operation</th><th>Agent</th><th>Input / PII redaction &amp; signals</th><th>Outcome</th><th class="r">Duration</th></tr></thead>
                 <tbody id="feed"></tbody>
               </table>
             </div>
@@ -1160,8 +1336,46 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
           </div>
         </div>
 
-        <!-- Row 2 & 3: Live throughput + split broker vs upstream latency (above the fold) -->
+        <!-- Row 2 & 3: Live PII / DLP Redaction Lab + Live throughput + split latency -->
         <div class="grid">
+          <div class="panel c12" id="dlpLabPanel">
+            <div class="ph">
+              <h2>Live PII &amp; secret redaction lab</h2>
+              <span class="sub" id="dlpLabSub">Real Arcus DLP scanner (gitleaks + Alcatraz Verhoeff/Luhn) · zero raw values stored</span>
+              <span class="dec" id="dlpLabClass">ready</span>
+            </div>
+            <div class="pb dlp-lab">
+              <div class="dlp-presets">
+                <span class="cap">Synthetic presets (test only):</span>
+                <button type="button" class="btn" data-dlp-preset="indian" style="height:27px;font-size:11.5px">Synthetic Indian PII</button>
+                <button type="button" class="btn" data-dlp-preset="payment" style="height:27px;font-size:11.5px">Synthetic Payment</button>
+                <button type="button" class="btn" data-dlp-preset="secrets" style="height:27px;font-size:11.5px">Synthetic Secret</button>
+                <button type="button" class="btn" data-dlp-preset="otp" style="height:27px;font-size:11.5px">Synthetic OTP ($.otp)</button>
+                <button type="button" class="btn" data-dlp-preset="clean" style="height:27px;font-size:11.5px">Clean Input</button>
+                <select class="search" id="dlpPathSel" style="min-width:110px;height:27px;font-size:11.5px;margin-left:auto" aria-label="JSON leaf path">
+                  <option value="$.body">path: $.body</option>
+                  <option value="$.otp">path: $.otp</option>
+                  <option value="$.password">path: $.password</option>
+                  <option value="$.notes">path: $.notes</option>
+                </select>
+                <button type="button" class="btn" id="dlpClearBtn" style="height:27px;font-size:11.5px">Clear</button>
+                <button type="button" class="btn primary" id="dlpRunBtn" style="height:27px;font-size:11.5px">Scan &amp; redact</button>
+              </div>
+              <textarea class="pki-ta" id="dlpInput" style="min-height:68px" spellcheck="false" placeholder="Enter synthetic test text to verify live DLP redaction (never logged or persisted)…"></textarea>
+              <div class="dlp-grid">
+                <div class="dlp-col">
+                  <div class="cap">Broker-redacted output (zero raw secrets · audit &amp; telemetry safe)</div>
+                  <div class="dlp-box" id="dlpOutView">—</div>
+                </div>
+                <div class="dlp-col">
+                  <div class="cap">Zero-trust detection receipt (metadata &amp; SHA-256 commitments only)</div>
+                  <div class="dlp-box" id="dlpRawView" style="padding:0;overflow:auto">Select a synthetic preset or enter test text above.</div>
+                </div>
+              </div>
+              <div class="dlp-meta" id="dlpMeta"></div>
+            </div>
+          </div>
+
           <div class="panel c12">
             <div class="ph"><h2>Live decision throughput &amp; outcome stream</h2><span class="sub" id="tlSub">real-time buckets from signed audit stream</span></div>
             <div class="pb"><div id="liveTimeline"></div><div class="legend" id="tlLegend"></div></div>
@@ -1188,7 +1402,20 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
               </div>
               <span class="sub" id="telStreamSub">live SSE · click any event to inspect</span>
             </div>
-            <div class="pb"><div class="tstream" id="telStream"></div></div>
+            <div class="pb">
+              <div class="tel-dlp-strip" id="telDlpStrip"><span>PII / DLP telemetry: waiting for live calls…</span></div>
+              <div class="tel-bar">
+                <div class="seg" id="telFilterSeg">
+                  <button type="button" data-tflt="all" class="on">All</button>
+                  <button type="button" data-tflt="block">Blocked</button>
+                  <button type="button" data-tflt="dlp">PII / DLP</button>
+                  <button type="button" data-tflt="quarantine">Quarantined</button>
+                </div>
+                <input class="search" id="telSearch" type="search" placeholder="Filter stream by tool, agent, PII, rule…" style="flex:1;min-width:160px;height:28px" aria-label="Filter telemetry stream">
+                <button type="button" class="btn" id="telCopyBtn" style="height:28px;font-size:11.5px">Copy JSONL</button>
+              </div>
+              <div class="tstream" id="telStream" style="max-height:420px"></div>
+            </div>
           </div>
 
           <div class="panel c4">
@@ -1434,7 +1661,19 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
 </div>
 
 <section class="record-details" id="recordDetails" aria-labelledby="dT" hidden>
-  <div class="dh"><div><h3 id="dT" tabindex="-1">Forensic record</h3><p id="dM"></p></div><button class="dclose" id="dX" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+  <div class="dh">
+    <div>
+      <div class="dh-title-row"><span id="dBadge"></span><h3 id="dT" tabindex="-1">Forensic record</h3></div>
+      <p id="dM"></p>
+    </div>
+    <div class="dh-acts">
+      <button type="button" class="btn" id="dPrev" style="height:28px;font-size:11.5px" title="Previous record in audit chain">← Prev</button>
+      <button type="button" class="btn" id="dNext" style="height:28px;font-size:11.5px" title="Next record in audit chain">Next →</button>
+      <button type="button" class="btn" id="dAnim" style="height:28px;font-size:11.5px">Animate trace</button>
+      <button type="button" class="btn" id="dCopy" style="height:28px;font-size:11.5px">Copy JSON</button>
+      <button class="dclose" id="dX" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+  </div>
   <div class="db" id="dB"></div>
 </section>
 
@@ -1549,7 +1788,7 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
     logs: ["Event log", "Signed audit records · newest first"],
     threats: ["Threats, trust & quarantine", "Trust changes, recent detections and quarantined records."],
     admin: ["Admin console", "Four-eyes approvals, MCP agent/tool registry, and signed policy reloads."],
-    telemetry: ["Telemetry & connectors", "Prometheus, Grafana, OpenTelemetry, SIEM export, and live stage latency."],
+    telemetry: ["Telemetry, logs & PII redaction", "Live PII/secret redaction lab, structured OCSF/ECS stream, and Prometheus/Grafana connectors."],
     audit: ["Audit trail & integrity", "Hash-chained Ed25519 log with isolated witness cosignatures."],
     metrics: ["Metrics & benchmarks", "Security evaluations, model results and load tests."]
   };
@@ -1826,12 +2065,63 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
     return value.replace(/_/g, " ").replace(/^./, function (c) { return c.toUpperCase(); })
       .replace(/\b(hr|siem|crm|iam|kb)\b/gi, function (word) { return word.toUpperCase(); });
   }
+  function isDLPEvent(e) {
+    if (!e) return false;
+    if ((e.redacted_entities || []).length > 0) return true;
+    if (e.quarantined || e.response_action === "sanitize") return true;
+    var hay = [e.top_signal || "", (e.matched_rules || []).join(" ")].join(" ");
+    return /dlp|pii|secret|exfil|redact|canary/i.test(hay);
+  }
+  function piiTagClass(tag) {
+    var u = String(tag || "").toUpperCase();
+    if (u.indexOf("SECRET") >= 0 || u.indexOf("CANARY") >= 0) return "pii-tag sec";
+    if (u.indexOf("OTP") >= 0) return "pii-tag otp";
+    return "pii-tag";
+  }
+  function entityPill(ent) {
+    var isSec = /SECRET|CANARY/i.test(ent);
+    return el("span", isSec ? "pii-pill sec" : "pii-pill", ent);
+  }
+  function renderRedactedText(text) {
+    var frag = document.createDocumentFragment();
+    var str = String(text || "");
+    var re = /(\[REDACTED(?::[A-Za-z0-9_:-]+)?\]|\[redacted\]|\[QUARANTINED:[^\]]+\]|\[ARCUS BLOCKED PRE-EXEC\])/g;
+    var lastIdx = 0, m;
+    while ((m = re.exec(str)) !== null) {
+      if (m.index > lastIdx) frag.appendChild(document.createTextNode(str.slice(lastIdx, m.index)));
+      var tok = m[1];
+      var cls = /^\[QUARANTINED:|^\[ARCUS BLOCKED/.test(tok) ? "pii-tag sec" : piiTagClass(tok);
+      frag.appendChild(el("span", cls, tok));
+      lastIdx = m.index + m[0].length;
+    }
+    if (lastIdx < str.length) frag.appendChild(document.createTextNode(str.slice(lastIdx)));
+    return frag;
+  }
+  function previewSnippet(argsPrev) {
+    if (!argsPrev) return "";
+    var keys = Object.keys(argsPrev);
+    if (!keys.length) return "";
+    return keys.slice(0, 2).map(function (k) {
+      var v = String(argsPrev[k] || "");
+      if (v.length > 84) {
+        var cut = v.slice(0, 84);
+        var open = cut.lastIndexOf("["), close = cut.lastIndexOf("]");
+        if (open > close) {
+          var end = v.indexOf("]", open);
+          cut = end > 0 && end < 120 ? v.slice(0, end + 1) : cut.slice(0, open).trim();
+        }
+        v = cut + "…";
+      }
+      return cleanKey(k) + ": " + v;
+    }).join(" · ");
+  }
   function renderFeed() {
     var shown = (pausedFeed || feedNow).filter(function (e) {
-      var passF = filter === "all" ? true : filter === "quarantine" ? e.quarantined : filter === "stepup" ? askedApproval(e) : filter === "info" ? !isCallRecord(e) : (isCallRecord(e) && dec(e.decision)[0] === filter);
+      var passF = filter === "all" ? true : filter === "dlp" ? isDLPEvent(e) : filter === "quarantine" ? e.quarantined : filter === "stepup" ? askedApproval(e) : filter === "info" ? !isCallRecord(e) : (isCallRecord(e) && dec(e.decision)[0] === filter);
       if (!passF) return false;
       if (!searchQ) return true;
-      var fields = ["#" + e.seq, e.agent, e.tool, e.server, e.top_signal, e.decision, e.response_action, e.event_type, e.kind, e.outcome, e.step_up_outcome].concat(e.matched_rules || []);
+      var argVals = e.args_preview ? Object.keys(e.args_preview).map(function (k) { return k + " " + e.args_preview[k]; }) : [];
+      var fields = ["#" + e.seq, e.agent, e.tool, e.server, e.top_signal, e.decision, e.response_action, e.event_type, e.kind, e.outcome, e.step_up_outcome, e.summary || ""].concat(e.matched_rules || [], e.redacted_entities || [], argVals);
       var hay = fields.join(" ").toLowerCase();
       return hay.includes(searchQ) || hay.replace(/[._]/g, " ").includes(searchQ);
     });
@@ -1853,8 +2143,23 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
       actor.title = e.agent || "broker"; r.appendChild(actor);
       var evidence = el("td", "log-evidence");
       var rules = e.matched_rules || [];
-      evidence.appendChild(el("span", "", rules.join(", ") || "—"));
-      if (e.top_signal) evidence.appendChild(el("small", "", "Signal · " + e.top_signal));
+      var topLine = rules.join(", ") || (e.top_signal ? e.top_signal : "—");
+      evidence.appendChild(el("span", "", topLine));
+      if (e.top_signal && rules.length) evidence.appendChild(el("small", "", "Signal · " + e.top_signal));
+      if ((e.redacted_entities || []).length) {
+        var pills = el("div", "pii-pills");
+        e.redacted_entities.slice(0, 4).forEach(function (ent) { pills.appendChild(entityPill(ent)); });
+        if (e.redacted_entities.length > 4) pills.appendChild(el("span", "pii-pill", "+" + (e.redacted_entities.length - 4)));
+        evidence.appendChild(pills);
+      }
+      var snip = previewSnippet(e.args_preview);
+      if (snip) {
+        var pv = el("span", "feed-preview");
+        pv.appendChild(renderRedactedText(snip));
+        evidence.appendChild(pv);
+      } else if (e.summary) {
+        evidence.appendChild(el("small", "", plain(e.summary)));
+      }
       r.appendChild(evidence);
       var outcome = el("td", "", readableName(e.outcome));
       if (e.step_up_outcome) outcome.appendChild(el("small", "", "Approval · " + readableName(e.step_up_outcome)));
@@ -2085,7 +2390,7 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
         r.appendChild(el("td", "mono", q.tool || "—"));
         r.appendChild(el("td", "mono", short(q.sha256)));
         r.appendChild(el("td", "hide-sm", plain(q.reason || "Withheld by output gate")));
-        r.addEventListener("click", function () { openD(q.seq, r); });
+        r.addEventListener("click", function () { openD(q.seq, r, "output"); });
         qb.appendChild(r);
       });
     }
@@ -2931,113 +3236,591 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
       .then(function (d) { if (d) paintApprovals(d); }).catch(function () {});
   }
 
-  /* ---------- Forensic Drawer ---------- */
-  var recordRequest = 0;
-  function openD(seq, trigger) {
-    var panel = trigger.closest(".panel"), request = ++recordRequest;
-    fetch("/api/record/" + encodeURIComponent(seq), {cache:"no-store"}).then(function (r) {
+  /* ---------- Deep Per-Request Forensic Workbench ---------- */
+  var recordRequest = 0, activeRecord = null, activePanel = null, activeTab = "summary", activeFlowSvg = null;
+  function copyWithFeedback(btn, text, label) {
+    if (!navigator.clipboard) return;
+    navigator.clipboard.writeText(text).then(function () {
+      btn.textContent = "Copied";
+      setTimeout(function () { btn.textContent = label; }, 1300);
+    }).catch(function () {});
+  }
+  function openD(seq, trigger, initialTab) {
+    var panel = (trigger && trigger.closest && trigger.closest(".panel")) || activePanel || $("eventLog");
+    var request = ++recordRequest;
+    fetch("/api/record/" + encodeURIComponent(seq), { cache: "no-store" }).then(function (r) {
       if (!r.ok) throw Error();
       return r.json();
     }).then(function (d) {
-      if (request === recordRequest) showD(d, panel);
+      if (request === recordRequest) showD(d, panel, initialTab);
     }).catch(function () {
       if (request !== recordRequest) return;
       $("dT").textContent = "Record #" + seq + " unavailable";
-      $("dM").textContent = "Select the record again to retry."; clear($("dB")); revealRecord(panel);
+      $("dM").textContent = "Select another record or retry.";
+      clear($("dBadge")); clear($("dB")); revealRecord(panel);
     });
   }
   function revealRecord(panel) {
-    var details = $("recordDetails"); panel.appendChild(details);
-    details.hidden = false; $("dT").focus();
+    activePanel = panel || activePanel || $("eventLog");
+    var details = $("recordDetails");
+    activePanel.appendChild(details);
+    details.hidden = false;
+    $("dT").focus();
     try { details.scrollIntoView({ behavior: "smooth", block: "nearest" }); } catch (e) {}
   }
   function sec(t) { var s = el("div"); s.appendChild(el("h4", "", t)); return s; }
-  function showD(d, trigger) {
+
+  function toneColor(tone) {
+    if (tone === "stop") return { bd: css("--block"), bg: css("--block-bg"), fg: css("--block") };
+    if (tone === "warn") return { bd: css("--monitor"), bg: css("--monitor-bg"), fg: css("--monitor") };
+    if (tone === "hold") return { bd: css("--stepup"), bg: css("--stepup-bg"), fg: css("--stepup") };
+    if (tone === "pass") return { bd: css("--allow"), bg: css("--allow-bg"), fg: css("--allow") };
+    return { bd: css("--line2"), bg: css("--s1-solid"), fg: css("--fg3") };
+  }
+
+  function buildRecordFlowSVG(d, onSelectTab) {
+    var st = d.stage_us || {};
+    var isBlock = d.decision === "BLOCK";
+    var isStepUp = d.decision === "STEP_UP_VALIDATION" || !!d.step_up;
+    var ranUpstream = d.outcome === "executed" || (st.upstream && st.upstream > 0);
+    var isMonitor = d.decision === "ALLOW_WITH_MONITORING" || d.response_action === "sanitize" || d.response_action === "withhold" || !!d.quarantine_sha256;
+    var top = (d.signals || [])[0];
+    var sigID = top ? (top.id || top.detector || "") : "";
+    var isPinFail = /integrity\.pin|integrity\.tool/.test(sigID);
+    var isIdFail = /identity/.test(sigID);
+    var redCnt = (d.redacted_entities || []).length;
+    var ruleCnt = ((d.policy || {}).matched_rules || []).length;
+    var cp = d.chain_proof || {};
+
+    var g1 = isIdFail ? "stop" : "pass";
+    var g2 = isIdFail ? "dim" : (isPinFail ? "stop" : "pass");
+    var g3 = (isIdFail || isPinFail) ? "dim" : (isBlock && !sigID ? "stop" : (ruleCnt ? "pass" : "pass"));
+    var g4 = (isIdFail || isPinFail || (isBlock && !sigID)) ? "dim"
+      : (isBlock && top && top.stage === "request") ? "stop"
+      : (redCnt > 0 || (top && top.stage === "request")) ? "warn" : "pass";
+    var g5 = (isIdFail || isPinFail) ? "dim" : (isBlock && !ranUpstream ? "stop" : (isStepUp ? "hold" : (isMonitor ? "warn" : "pass")));
+    var g6 = ranUpstream ? "pass" : "dim";
+    var g7 = !ranUpstream ? "dim" : (d.response_action === "withhold" ? "stop" : (isMonitor ? "warn" : "pass"));
+    var g8 = "pass";
+
+    var gates = [
+      { id: "rf1", n: "1. Identity", sub: st.identity ? fmtUS(st.identity) : "mTLS+JWT", tag: isIdFail ? "DENIED" : "VERIFIED", tone: g1, tab: "detectors" },
+      { id: "rf2", n: "2. Pin & Schema", sub: (st.protocol || st.schema) ? fmtUS((st.protocol || 0) + (st.schema || 0)) : "pinned", tag: isPinFail ? "TAMPERED" : "PIN OK", tone: g2, tab: "crypto" },
+      { id: "rf3", n: "3. Policy", sub: st.policy ? fmtUS(st.policy) : "v" + ((d.policy || {}).bundle_version || 1), tag: ruleCnt ? (ruleCnt + " rule" + (ruleCnt > 1 ? "s" : "")) : "checked", tone: g3, tab: "detectors" },
+      { id: "rf4", n: "4. Req DLP/ML", sub: st.req_detect ? fmtUS(st.req_detect) : "scanned", tag: redCnt ? (redCnt + " redacted") : (g4 === "stop" ? "DETECTED" : "CLEAN"), tone: g4, tab: "input" },
+      { id: "rf5", n: "5. Decision", sub: st.decide ? fmtUS(st.decide) : tr(d.trust_milli), tag: d.decision === "ALLOW_WITH_MONITORING" ? "MONITOR" : (d.decision === "STEP_UP_VALIDATION" ? "STEP-UP" : (d.decision || "INFO")), tone: g5, tab: "summary" },
+      { id: "rf6", n: "6. Upstream", sub: ranUpstream ? fmtUS(st.upstream) : "untouched", tag: ranUpstream ? ((d.tool && d.tool.server) || "EXECUTED") : "SHIELDED", tone: g6, tab: "output" },
+      { id: "rf7", n: "7. Resp Guard", sub: ranUpstream ? fmtUS(st.resp_detect) : "skipped", tag: !ranUpstream ? "SKIPPED" : (d.response_action ? d.response_action.toUpperCase() : "CLEAN"), tone: g7, tab: "output" },
+      { id: "rf8", n: "8. Audit Seal", sub: "#" + d.seq, tag: cp.record_sha256 ? cp.record_sha256.slice(0, 8) + "…" : "SIGNED", tone: g8, tab: "crypto" }
+    ];
+
+    var hasBranch = (isBlock && !ranUpstream) || isStepUp || !!d.quarantine_sha256 || d.response_action === "sanitize" || d.response_action === "withhold";
+    var W = 1120, H = hasBranch ? 154 : 96;
+    var svg = sv("svg", { viewBox: "0 0 " + W + " " + H, class: "rflow-svg", role: "img", "aria-label": "Per-request execution flow for record #" + d.seq });
+    var defs = sv("defs");
+    [["pass", "--allow"], ["warn", "--monitor"], ["hold", "--stepup"], ["stop", "--block"], ["dim", "--fg4"]].forEach(function (m) {
+      var mk = sv("marker", { id: "rfm-" + m[0], viewBox: "0 0 8 8", refX: 7, refY: 4, markerWidth: 5.5, markerHeight: 5.5, orient: "auto" });
+      mk.appendChild(sv("path", { d: "M0 0 8 4 0 8z", fill: css(m[1]) }));
+      defs.appendChild(mk);
+    });
+    svg.appendChild(defs);
+
+    var boxW = 122, boxH = 66, gap = 18, x0 = 10, y0 = 14;
+    gates.forEach(function (g, i) {
+      var x = x0 + i * (boxW + gap);
+      var col = toneColor(g.tone);
+      if (i > 0) {
+        var prevX = x0 + (i - 1) * (boxW + gap) + boxW;
+        var wTone = g.tone === "dim" ? "dim" : (i === 7 ? "pass" : g.tone);
+        var wCol = toneColor(wTone);
+        var line = sv("line", {
+          x1: prevX + 1, y1: y0 + boxH / 2, x2: x - 3, y2: y0 + boxH / 2,
+          class: "rf-wire" + (wTone !== "dim" ? " rf-anim" : ""),
+          stroke: wCol.bd, "marker-end": "url(#rfm-" + wTone + ")"
+        });
+        if (wTone === "dim") line.setAttribute("stroke-dasharray", "3 4");
+        svg.appendChild(line);
+      }
+      var grp = sv("g", { class: "rf-node", "data-rf-active": g.tone !== "dim" ? "1" : "0", tabindex: "0" });
+      if (g.tone === "dim") grp.setAttribute("opacity", "0.46");
+      var rect = sv("rect", { class: "rf-box", x: x, y: y0, width: boxW, height: boxH, rx: 8, fill: col.bg, stroke: col.bd, "stroke-width": 1.4 });
+      if (g.tone === "dim") rect.setAttribute("stroke-dasharray", "4 3");
+      grp.appendChild(rect);
+      grp.appendChild(sv("text", { x: x + boxW / 2, y: y0 + 20, "text-anchor": "middle", style: "font:650 11px var(--sans);fill:" + css("--fg") }, g.n));
+      grp.appendChild(sv("text", { x: x + boxW / 2, y: y0 + 38, "text-anchor": "middle", style: "font:650 10.5px var(--mono);fill:" + col.fg }, g.tag));
+      grp.appendChild(sv("text", { x: x + boxW / 2, y: y0 + 54, "text-anchor": "middle", style: "font:500 10px var(--mono);fill:" + css("--fg3") }, g.sub));
+      grp.appendChild(sv("title", {}, g.n + " — click to jump to " + g.tab + " tab"));
+      grp.addEventListener("click", function () { onSelectTab(g.tab); });
+      grp.addEventListener("keydown", function (k) { if (k.key === "Enter" || k.key === " ") { k.preventDefault(); onSelectTab(g.tab); } });
+      svg.appendChild(grp);
+    });
+
+    // Optional clean single branch callout row below the pipeline
+    function addBranch(fromIdx, text, sub, tone, tab) {
+      var cx = x0 + fromIdx * (boxW + gap) + boxW / 2;
+      var bw = 270, bx = Math.max(10, Math.min(W - bw - 10, cx - bw / 2)), by = y0 + boxH + 26;
+      var col = toneColor(tone);
+      svg.appendChild(sv("path", {
+        d: "M" + cx + "," + (y0 + boxH) + " L" + cx + "," + (by - 3),
+        class: "rf-wire rf-anim", stroke: col.bd, "marker-end": "url(#rfm-" + tone + ")"
+      }));
+      var grp = sv("g", { class: "rf-node", "data-rf-active": "1", tabindex: "0" });
+      grp.appendChild(sv("rect", { class: "rf-box", x: bx, y: by, width: bw, height: 38, rx: 7, fill: col.bg, stroke: col.bd, "stroke-width": 1.4 }));
+      grp.appendChild(sv("text", { x: bx + bw / 2, y: by + 16, "text-anchor": "middle", style: "font:650 10.5px var(--mono);fill:" + col.fg }, text));
+      grp.appendChild(sv("text", { x: bx + bw / 2, y: by + 30, "text-anchor": "middle", style: "font:500 10px var(--mono);fill:" + css("--fg3") }, sub));
+      grp.addEventListener("click", function () { onSelectTab(tab); });
+      svg.appendChild(grp);
+    }
+
+    if (isBlock && !ranUpstream) {
+      addBranch(4, "BLOCKED PRE-EXEC · UPSTREAM UNTOUCHED", "Structured refusal returned to agent", "stop", "output");
+    } else if (isStepUp) {
+      var suSub = d.step_up ? ((d.step_up.approver_kind || "human") + " · " + (d.step_up.outcome || "checked") + " · " + fmtUS(d.step_up.latency_us)) : "Awaiting operator approval";
+      addBranch(4, "STEP-UP HUMAN APPROVAL GATE", suSub, "hold", "detectors");
+    }
+    if (d.quarantine_sha256 || d.response_action === "sanitize" || d.response_action === "withhold") {
+      var qTone = d.response_action === "withhold" ? "stop" : "warn";
+      var qLbl = d.response_action === "withhold" ? "OUTPUT WITHHELD IN QUARANTINE VAULT" : "OUTPUT SANITIZED · RAW QUARANTINED";
+      addBranch(6, qLbl, d.quarantine_sha256 ? ("vault sha256:" + d.quarantine_sha256.slice(0, 14) + "…") : "original isolated off-path", qTone, "output");
+    }
+    return svg;
+  }
+
+  function animateRecordFlow(svg) {
+    if (!svg) return;
+    var nodes = Array.prototype.slice.call(svg.querySelectorAll('.rf-node[data-rf-active="1"]'));
+    nodes.forEach(function (n) { n.classList.remove("rf-pulse"); });
+    nodes.forEach(function (n, idx) {
+      setTimeout(function () {
+        n.classList.add("rf-pulse");
+        setTimeout(function () { n.classList.remove("rf-pulse"); }, 420);
+      }, idx * 140);
+    });
+  }
+
+  function showD(d, trigger, initialTab) {
     ++recordRequest;
+    activeRecord = d;
+    var panel = (trigger && trigger.closest && trigger.closest(".panel")) || activePanel || $("eventLog");
+
+    // Header
+    clear($("dBadge"));
+    $("dBadge").appendChild(decBadge(d.decision));
     $("dT").textContent = ((d.tool && d.tool.name) || d.event_type || d.kind || "Record");
-    $("dM").textContent = "#" + d.seq + " · " + (d.agent || "broker") + " · " + (d.ts || "");
+    var srvPart = (d.tool && d.tool.server) ? (" · " + d.tool.server) : "";
+    $("dM").textContent = "#" + d.seq + " · " + (d.agent || "broker") + srvPart + " · " + fmtUS(d.latency_us) + " · " + (d.ts || "");
+
+    var headSeq = Math.max((last && last.head_seq) || 0, feedNow.length ? feedNow[0].seq : d.seq);
+    $("dPrev").disabled = d.seq <= 1;
+    $("dPrev").textContent = d.seq > 1 ? ("← #" + (d.seq - 1)) : "← Start";
+    $("dNext").disabled = d.seq >= headSeq;
+    $("dNext").textContent = d.seq < headSeq ? ("#" + (d.seq + 1) + " →") : "Latest";
+
     var b = $("dB"); clear(b);
 
-    var topBox = el("div", "box");
-    var topHd = el("div"); topHd.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px";
-    topHd.appendChild(decBadge(d.decision));
-    topHd.appendChild(el("span", "cap", "total " + fmtUS(d.latency_us)));
-    topBox.appendChild(topHd);
-    topBox.appendChild(el("div", "rec-reason", reasonOf(d)));
-    if (d.explanation && d.explanation.summary) topBox.appendChild(el("div", "cap", plain(d.explanation.summary)));
-    if (d.explanation && d.explanation.remediation) topBox.appendChild(el("div", "", "Remediation: " + d.explanation.remediation));
-    b.appendChild(topBox);
+    // Tab switcher controller
+    var panes = {}, tabBtns = {};
+    function setTab(id) {
+      activeTab = id;
+      Object.keys(panes).forEach(function (k) { panes[k].classList.toggle("on", k === id); });
+      Object.keys(tabBtns).forEach(function (k) {
+        tabBtns[k].classList.toggle("on", k === id);
+        tabBtns[k].setAttribute("aria-selected", k === id ? "true" : "false");
+      });
+    }
+
+    // 1. Per-Request Flow Diagram (always cleanly visible at top)
+    var flowWrap = el("div", "rflow-wrap");
+    var flowHd = el("div", "rflow-hd");
+    flowHd.appendChild(el("strong", "", "Request #" + d.seq + " enforcement path"));
+    flowHd.appendChild(el("span", "cap", "Click any gate to jump to its details"));
+    flowWrap.appendChild(flowHd);
+    activeFlowSvg = buildRecordFlowSVG(d, setTab);
+    flowWrap.appendChild(activeFlowSvg);
+    b.appendChild(flowWrap);
+
+    // 2. Clean Tab Bar (one focused section at a time — zero clutter)
+    var steps = d.redaction_steps || [];
+    var redEnts = d.redacted_entities || [];
+    var sigs = d.signals || [];
+    var rules = ((d.policy || {}).matched_rules || []);
+    var ar = d.agent_response || null;
+    var cp = d.chain_proof || {};
+
+    var deliveryLabel = {
+      refused_pre_exec: "Blocked",
+      withheld: "Withheld",
+      sanitized_and_delivered: "Sanitized",
+      delivered: "Clean",
+      upstream_error: "Error"
+    }[ar ? ar.delivery : ""] || "—";
+
+    var tabDefs = [
+      { id: "summary", label: "Summary", cnt: "" },
+      { id: "input", label: "Input & Redaction", cnt: redEnts.length ? (redEnts.length + " PII") : (steps.length ? String(steps.length) : "0") },
+      { id: "output", label: "Final Output", cnt: deliveryLabel },
+      { id: "detectors", label: "Detectors & Timing", cnt: String(sigs.length + rules.length) },
+      { id: "crypto", label: "Hashes & Chain", cnt: cp.record_sha256 ? cp.record_sha256.slice(0, 6) : "SHA-256" }
+    ];
+    var tabBar = el("div", "dtabs");
+    tabBar.setAttribute("role", "tablist");
+    tabDefs.forEach(function (td) {
+      var bt = el("button", "dtab", td.label);
+      bt.type = "button"; bt.setAttribute("role", "tab");
+      if (td.cnt) bt.appendChild(el("span", "dt-cnt", td.cnt));
+      bt.addEventListener("click", function () { setTab(td.id); });
+      tabBtns[td.id] = bt;
+      tabBar.appendChild(bt);
+      var pn = el("div", "dpane");
+      panes[td.id] = pn;
+    });
+    b.appendChild(tabBar);
+    tabDefs.forEach(function (td) { b.appendChild(panes[td.id]); });
 
     function kv(dl, k, v) { dl.appendChild(el("dt", "", k)); dl.appendChild(el("dd", "", v)); }
-    var s1 = sec("Trust & risk"), k1 = el("dl", "kv2 box"), dt = Number(d.trust_milli || 0) - Number(d.trust_before_milli || 0);
-    kv(k1, "Agent trust", tr(d.trust_before_milli) + " → " + tr(d.trust_milli) + " (" + (dt > 0 ? "+" : "") + (dt / 1000).toFixed(3) + ")");
-    kv(k1, "Composite risk", d.risk_milli ? pct(d.risk_milli) : (d.decision === "BLOCK" ? "Policy / Hard" : "0.0%"));
-    if (d.response_action) kv(k1, "Response action", d.response_action);
-    if (d.fail_mode) kv(k1, "Fail mode", d.fail_mode);
-    if ((d.taint_labels || []).length) kv(k1, "Taint labels", d.taint_labels.join(", "));
-    s1.appendChild(k1); b.appendChild(s1);
 
-    var s2 = sec("Signals · " + (d.signals || []).length);
-    if (!(d.signals || []).length) s2.appendChild(el("div", "box", "Decided by policy alone."));
-    (d.signals || []).forEach(function (g) {
-      var r = el("div", "sg"), t = el("div", "top2"); t.appendChild(el("span", "", g.id || g.detector || "signal")); t.appendChild(el("span", "", pct(g.score_milli))); r.appendChild(t);
-      var m = el("div", "meter"), mi = el("i"); mi.style.width = (Number(g.score_milli || 0) / 10) + "%"; m.appendChild(mi); r.appendChild(m);
-      var meta = [g.detector, g.stage, g.owasp, g.atlas].filter(Boolean).join(" · "); if (meta) r.appendChild(el("div", "m", meta));
-      if (g.evidence_summary) r.appendChild(el("div", "m", g.evidence_summary));
-      if ((g.field_paths || []).length) { var f = el("div"); g.field_paths.forEach(function (p) { f.appendChild(el("span", "fp", cleanKey(p))); }); r.appendChild(f); }
-      s2.appendChild(r);
-    });
-    b.appendChild(s2);
-
-    var s3 = sec("Policy"), pb = el("div", "box"), pol = d.policy || {};
-    pb.appendChild(el("div", "cap", "bundle v" + (pol.bundle_version || 0) + " · " + short(pol.bundle_digest)));
-    (pol.matched_rules || []).forEach(function (r) { pb.appendChild(el("div", "mono", r)); });
-    if (!(pol.matched_rules || []).length) pb.appendChild(el("div", "cap", "No explicit rule matched."));
-    s3.appendChild(pb); b.appendChild(s3);
-
-    if (d.policy_reload) {
-      var pr = d.policy_reload, spr = sec("Policy reload diff"), prb = el("div", "box");
-      prb.appendChild(el("div", "mono", "v" + pr.old_version + " → v" + pr.new_version + " · " + (pr.privilege_change || "unchanged") + " · " + fmtUS(pr.duration_us)));
-      prb.appendChild(el("div", "cap", "trigger: " + (pr.trigger || "reload")));
-      (pr.privilege_diff || []).forEach(function (line) { prb.appendChild(el("div", "mono", line)); });
-      if (pr.error) prb.appendChild(el("div", "dec block", pr.error));
-      spr.appendChild(prb); b.appendChild(spr);
-    }
-    if (d.step_up) {
-      var su = sec("Step-up"); su.appendChild(el("div", "box mono", (d.step_up.approver_kind || "approver") + " · " + (d.step_up.outcome || "") + " · " + fmtUS(d.step_up.latency_us))); b.appendChild(su);
-    }
-
-    var st = d.stage_us || {}, keys = ["frame", "identity", "protocol", "schema", "policy", "req_detect", "decide", "step_up", "upstream", "resp_detect"], mx = 1;
-    keys.forEach(function (k) { mx = Math.max(mx, st[k] || 0); });
-    if (keys.some(function (k) { return st[k]; })) {
-      var s4 = sec("Stage timings · total " + fmtUS(d.latency_us)), g4 = el("div", "stg box");
-      keys.forEach(function (k) {
-        if (!st[k]) return;
-        var r = el("div"); r.appendChild(el("span", "", k.replace("_", " ")));
-        var s = el("span"), i = el("i"); i.style.width = Math.max(2, (100 * st[k]) / mx) + "%"; s.appendChild(i); r.appendChild(s);
-        r.appendChild(el("b", "", fmtUS(st[k]))); g4.appendChild(r);
+    /* ----- TAB 1: SUMMARY (Calm, high-signal overview) ----- */
+    (function buildSummary() {
+      var p = panes.summary;
+      var dt = Number(d.trust_milli || 0) - Number(d.trust_before_milli || 0);
+      var stats = el("div", "dstat-strip");
+      [
+        ["Agent trust", tr(d.trust_before_milli) + " → " + tr(d.trust_milli) + " (" + (dt >= 0 ? "+" : "") + (dt / 1000).toFixed(2) + ")"],
+        ["Composite risk", d.risk_milli ? pct(d.risk_milli) : (d.decision === "BLOCK" ? "Policy block" : "0.0%")],
+        ["PII / secrets", redEnts.length ? (redEnts.length + " redacted") : "None found"],
+        ["Final output", deliveryLabel]
+      ].forEach(function (stItem) {
+        var c = el("div", "dstat");
+        c.appendChild(el("span", "", stItem[0]));
+        c.appendChild(el("b", "", stItem[1]));
+        stats.appendChild(c);
       });
-      s4.appendChild(g4); b.appendChild(s4);
-    }
+      p.appendChild(stats);
 
-    var s5 = sec("Call & hashes"), k5 = el("dl", "kv2 box");
-    kv(k5, "Agent", d.agent || "—");
-    if (d.tool) {
-      if (d.tool.server) kv(k5, "MCP server", d.tool.server);
-      kv(k5, "Tool", d.tool.name || "—");
-      kv(k5, "Effect", d.tool.effect || "—");
-      kv(k5, "Resource class", d.tool.resource_class || "—");
-      if (d.tool.resource_uri) kv(k5, "Resource URI", d.tool.resource_uri);
-      kv(k5, "Argument keys", Object.keys(d.tool.args_shape || {}).map(cleanKey).join(", ") || "—");
-      kv(k5, "Tool pin hash", short(d.tool.def_hash));
-    }
-    if (d.result_sha256) kv(k5, "Result SHA-256", short(d.result_sha256));
-    if (d.quarantine_sha256) kv(k5, "Quarantine SHA-256", short(d.quarantine_sha256));
-    s5.appendChild(k5); b.appendChild(s5);
+      var verdictBox = el("div", "box");
+      verdictBox.appendChild(el("div", "rec-reason", reasonOf(d)));
+      if (d.explanation && d.explanation.summary) verdictBox.appendChild(el("div", "cap", plain(d.explanation.summary)));
+      if (d.explanation && d.explanation.remediation) verdictBox.appendChild(el("div", "", "Remediation: " + d.explanation.remediation));
+      p.appendChild(verdictBox);
 
-    revealRecord(trigger.closest(".panel"));
+      // Side-by-side compact Input -> Output glance
+      var io = el("div", "dgrid2");
+      var inCard = el("div", "box");
+      var inHd = el("div"); inHd.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px";
+      inHd.appendChild(el("strong", "", "Input & PII redaction"));
+      var inLnk = el("button", "dlink", "Inspect fields →"); inLnk.type = "button";
+      inLnk.addEventListener("click", function () { setTab("input"); });
+      inHd.appendChild(inLnk);
+      inCard.appendChild(inHd);
+      if (redEnts.length) {
+        var ep = el("div", "pii-pills"); ep.style.marginTop = "0";
+        redEnts.forEach(function (e) { ep.appendChild(entityPill(e)); });
+        inCard.appendChild(ep);
+      }
+      var inSnip = previewSnippet(d.tool && d.tool.args_preview);
+      if (inSnip) {
+        var pv = el("div", "arg-val"); pv.appendChild(renderRedactedText(inSnip)); inCard.appendChild(pv);
+      } else if (steps.length) {
+        inCard.appendChild(el("div", "cap", steps.length + " argument field" + (steps.length > 1 ? "s" : "") + ": " + steps.map(function (s) { return cleanKey(s.field_path) + " (" + (s.shape || "field") + ")"; }).join(", ")));
+      } else {
+        inCard.appendChild(el("div", "cap", "No tool arguments recorded."));
+      }
+      io.appendChild(inCard);
+
+      var outCard = el("div", "box");
+      var outHd = el("div"); outHd.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px";
+      outHd.appendChild(el("strong", "", "Final agent output"));
+      var outLnk = el("button", "dlink", "View wire response →"); outLnk.type = "button";
+      outLnk.addEventListener("click", function () { setTab("output"); });
+      outHd.appendChild(outLnk);
+      outCard.appendChild(outHd);
+      outCard.appendChild(el("div", "cap", ar ? ar.summary : "System / broker lifecycle event."));
+      if (d.quarantine_sha256) outCard.appendChild(el("div", "mono", "Quarantine vault: " + short(d.quarantine_sha256)));
+      else if (d.result_sha256) outCard.appendChild(el("div", "mono", "Result digest: " + short(d.result_sha256)));
+      io.appendChild(outCard);
+      p.appendChild(io);
+    })();
+
+    /* ----- TAB 2: INPUT & PII REDACTION ----- */
+    (function buildInput() {
+      var p = panes.input;
+      var pipe = el("div", "enforce-pipe");
+      var pipeSteps = [
+        ["1. JSONPath Extract", steps.length > 0],
+        ["2. Alcatraz PII (Verhoeff/Luhn)", redEnts.some(function (e) { return e.indexOf("SECRET") < 0; })],
+        ["3. Gitleaks Secrets", redEnts.some(function (e) { return e.indexOf("SECRET") >= 0; })],
+        ["4. Typed Masking", redEnts.length > 0],
+        ["5. SHA-256 Sealed", !!(cp.args_digest_sha256)]
+      ];
+      pipeSteps.forEach(function (stItem, idx) {
+        if (idx > 0) pipe.appendChild(el("span", "ep-arr", "→"));
+        pipe.appendChild(el("span", stItem[1] ? "ep-step active" : "ep-step", stItem[0]));
+      });
+      p.appendChild(pipe);
+
+      if (redEnts.length) {
+        var strip = el("div", "box");
+        strip.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap";
+        var left = el("div", "pii-pills"); left.style.marginTop = "0";
+        left.appendChild(el("span", "cap", "Entities masked:"));
+        redEnts.forEach(function (ent) { left.appendChild(entityPill(ent)); });
+        strip.appendChild(left);
+        var labBtn = el("button", "btn", "Test in Live PII Lab →"); labBtn.type = "button"; labBtn.style.cssText = "height:26px;font-size:11.5px";
+        labBtn.addEventListener("click", function () { closeD(); jumpToPiiLab(); });
+        strip.appendChild(labBtn);
+        p.appendChild(strip);
+      }
+
+      if (steps.length) {
+        var tblWrap = el("div", "scroll");
+        tblWrap.style.cssText = "border:1px solid var(--line);border-radius:8px;background:var(--s1-solid)";
+        var tbl = el("table", "red-tbl");
+        var th = el("thead"), hr = el("tr");
+        ["Field path", "Shape", "Action", "Entities", "Redacted preview"].forEach(function (h) { hr.appendChild(el("th", "", h)); });
+        th.appendChild(hr); tbl.appendChild(th);
+        var tb = el("tbody");
+        steps.forEach(function (s) {
+          var trw = el("tr");
+          trw.appendChild(el("td", "", cleanKey(s.field_path)));
+          trw.appendChild(el("td", "", s.shape || "—"));
+          var actTd = el("td");
+          var aCls = s.action === "DLP_MASKED" ? "dec monitor" : (s.action === "CLEAN_PASS" ? "dec allow" : "dec");
+          actTd.appendChild(el("span", aCls, s.action.replace("_", " ")));
+          trw.appendChild(actTd);
+          var entTd = el("td");
+          if ((s.entities || []).length) {
+            var ep = el("div", "pii-pills"); ep.style.marginTop = "0";
+            s.entities.forEach(function (e) { ep.appendChild(entityPill(e)); });
+            entTd.appendChild(ep);
+          } else {
+            entTd.textContent = "—";
+          }
+          trw.appendChild(entTd);
+          var valTd = el("td"); valTd.style.whiteSpace = "pre-wrap";
+          if (s.redacted_value) valTd.appendChild(renderRedactedText(s.redacted_value));
+          else valTd.appendChild(el("span", "cap", "Shape-only (older record before redacted previews enabled)"));
+          trw.appendChild(valTd);
+          tb.appendChild(trw);
+        });
+        tbl.appendChild(tb); tblWrap.appendChild(tbl);
+        p.appendChild(tblWrap);
+      } else {
+        var emptyIn = el("div", "box");
+        emptyIn.appendChild(el("div", "cap", "No tool input arguments were recorded on this event."));
+        var tryBtn = el("button", "btn", "Open Live PII Redaction Lab →"); tryBtn.type = "button"; tryBtn.style.cssText = "width:fit-content;margin-top:4px;height:27px;font-size:11.5px";
+        tryBtn.addEventListener("click", function () { closeD(); jumpToPiiLab(); });
+        emptyIn.appendChild(tryBtn);
+        p.appendChild(emptyIn);
+      }
+    })();
+
+    /* ----- TAB 3: FINAL AGENT OUTPUT ----- */
+    (function buildOutput() {
+      var p = panes.output;
+      if (!ar) {
+        p.appendChild(el("div", "box", "This is a broker lifecycle event (not a tool call), so no agent tool output was produced."));
+        return;
+      }
+      var ban = el("div", "out-banner " + (ar.delivery || "delivered"));
+      var flags = el("div", "out-flags");
+      flags.appendChild(el("span", ar.upstream_called ? "out-flag ok" : "out-flag bad", ar.upstream_called ? "Upstream MCP: EXECUTED" : "Upstream MCP: NEVER CALLED"));
+      flags.appendChild(el("span", ar.redaction_applied ? "out-flag warn" : "out-flag", ar.redaction_applied ? "Redaction / Guard: APPLIED" : "Redaction / Guard: CLEAN PASS"));
+      flags.appendChild(el("span", ar.quarantined ? "out-flag bad" : "out-flag", ar.quarantined ? "Quarantine Vault: ISOLATED" : "Quarantine Vault: NONE"));
+      ban.appendChild(flags);
+      ban.appendChild(el("div", "", ar.summary));
+      p.appendChild(ban);
+
+      var wireHead = el("div"); wireHead.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px";
+      wireHead.appendChild(el("h4", "", "What the agent actually received (safe JSON-RPC envelope)"));
+      var cpWire = el("button", "btn", "Copy output"); cpWire.type = "button"; cpWire.style.cssText = "height:25px;font-size:11px";
+      cpWire.addEventListener("click", function () { copyWithFeedback(cpWire, ar.wire_json || "", "Copy output"); });
+      wireHead.appendChild(cpWire);
+      p.appendChild(wireHead);
+
+      var pre = el("pre", "wire-pre");
+      pre.appendChild(renderRedactedText(ar.wire_json || "{}"));
+      p.appendChild(pre);
+
+      var rPrev = ar.result_preview || {};
+      var rKeys = Object.keys(rPrev);
+      if (rKeys.length) {
+        var rSec = sec("Redacted output fields (" + rKeys.length + ")");
+        var rList = el("div", "arg-list");
+        rKeys.forEach(function (k) {
+          var it = el("div", "arg-item");
+          it.appendChild(el("span", "arg-key", cleanKey(k)));
+          var v = el("div", "arg-val"); v.appendChild(renderRedactedText(rPrev[k]));
+          it.appendChild(v); rList.appendChild(it);
+        });
+        rSec.appendChild(rList); p.appendChild(rSec);
+      }
+    })();
+
+    /* ----- TAB 4: DETECTORS, POLICY & TIMING ----- */
+    (function buildDetectors() {
+      var p = panes.detectors;
+      var g2 = el("div", "dgrid2");
+
+      // Signals column
+      var sCol = sec("Detector signals · " + sigs.length);
+      if (!sigs.length) {
+        sCol.appendChild(el("div", "box", "No threat signals fired — decided cleanly by policy."));
+      } else {
+        sigs.forEach(function (g) {
+          var r = el("div", "sg"), t = el("div", "top2");
+          t.appendChild(el("span", "", g.id || g.detector || "signal"));
+          t.appendChild(el("span", "", pct(g.score_milli)));
+          r.appendChild(t);
+          var m = el("div", "meter"), mi = el("i"); mi.style.width = (Number(g.score_milli || 0) / 10) + "%"; m.appendChild(mi); r.appendChild(m);
+          var meta = [g.detector, g.stage, g.owasp, g.atlas].filter(Boolean).join(" · ");
+          if (meta) r.appendChild(el("div", "m", meta));
+          if (g.evidence_summary) r.appendChild(el("div", "m", g.evidence_summary));
+          if ((g.field_paths || []).length) { var f = el("div"); g.field_paths.forEach(function (fp) { f.appendChild(el("span", "fp", cleanKey(fp))); }); r.appendChild(f); }
+          sCol.appendChild(r);
+        });
+      }
+      g2.appendChild(sCol);
+
+      // Policy + Step-up + Taint column
+      var pCol = el("div"); pCol.style.cssText = "display:grid;gap:12px;align-content:start";
+      var sPol = sec("Policy enforcement"), pb = el("div", "box"), pol = d.policy || {};
+      pb.appendChild(el("div", "cap", "DSSE Bundle v" + (pol.bundle_version || 0) + " · " + short(pol.bundle_digest)));
+      rules.forEach(function (r) { pb.appendChild(el("div", "mono", r)); });
+      if (!rules.length) pb.appendChild(el("div", "cap", "No explicit policy rule matched."));
+      if ((d.taint_labels || []).length) pb.appendChild(el("div", "cap", "Session taint labels: " + d.taint_labels.join(", ")));
+      if (d.fail_mode) pb.appendChild(el("div", "cap", "Fail mode triggered: " + d.fail_mode));
+      sPol.appendChild(pb); pCol.appendChild(sPol);
+
+      if (d.step_up) {
+        var su = sec("Step-up approval");
+        su.appendChild(el("div", "box mono", (d.step_up.approver_kind || "approver") + " · " + (d.step_up.outcome || "") + " · " + fmtUS(d.step_up.latency_us)));
+        pCol.appendChild(su);
+      }
+      if (d.policy_reload) {
+        var pr = d.policy_reload, spr = sec("Policy reload diff"), prb = el("div", "box");
+        prb.appendChild(el("div", "mono", "v" + pr.old_version + " → v" + pr.new_version + " · " + (pr.privilege_change || "unchanged") + " · " + fmtUS(pr.duration_us)));
+        (pr.privilege_diff || []).forEach(function (line) { prb.appendChild(el("div", "mono", line)); });
+        if (pr.error) prb.appendChild(el("div", "dec block", pr.error));
+        spr.appendChild(prb); pCol.appendChild(spr);
+      }
+      g2.appendChild(pCol);
+      p.appendChild(g2);
+
+      // Stage latency waterfall
+      var st = d.stage_us || {}, keys = ["frame", "identity", "protocol", "schema", "policy", "req_detect", "decide", "step_up", "upstream", "resp_detect"], mx = 1;
+      keys.forEach(function (k) { mx = Math.max(mx, st[k] || 0); });
+      if (keys.some(function (k) { return st[k]; })) {
+        var s4 = sec("Stage latency waterfall · total " + fmtUS(d.latency_us)), g4 = el("div", "stg box");
+        keys.forEach(function (k) {
+          if (!st[k]) return;
+          var r = el("div"); r.appendChild(el("span", "", k.replace("_", " ")));
+          var s = el("span"), i = el("i"); i.style.width = Math.max(2, (100 * st[k]) / mx) + "%"; s.appendChild(i); r.appendChild(s);
+          r.appendChild(el("b", "", fmtUS(st[k]))); g4.appendChild(r);
+        });
+        s4.appendChild(g4); p.appendChild(s4);
+      }
+    })();
+
+    /* ----- TAB 5: CRYPTO PROOF & HASHES ----- */
+    (function buildCrypto() {
+      var p = panes.crypto;
+      var integ = (last && last.integrity) || {};
+      var isVerified = integ.status === "OK" && d.seq <= (integ.verified_seq || 0);
+
+      // Visual hash chain link card
+      var cv = el("div", "chain-viz");
+      var nPrev = el("div", "chain-node");
+      var prevHd = el("div"); prevHd.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:6px";
+      prevHd.appendChild(el("strong", "", d.seq > 1 ? ("Previous Record #" + (d.seq - 1)) : "Chain Genesis"));
+      if (d.seq > 1) {
+        var jmp = el("button", "dlink", "Inspect #" + (d.seq - 1) + " ←"); jmp.type = "button";
+        jmp.addEventListener("click", function () { openD(d.seq - 1, activePanel, "crypto"); });
+        prevHd.appendChild(jmp);
+      }
+      nPrev.appendChild(prevHd);
+      nPrev.appendChild(el("div", "chain-hash", cp.prev_record_sha256 || "—"));
+      cv.appendChild(nPrev);
+
+      var mid = el("div", "chain-arrow");
+      mid.appendChild(el("div", "", "RFC 8785 JCS"));
+      mid.appendChild(el("div", "", "── SHA-256 ──▶"));
+      cv.appendChild(mid);
+
+      var nCur = el("div", "chain-node cur");
+      var curHd = el("div"); curHd.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:6px";
+      curHd.appendChild(el("strong", "", "This Record #" + d.seq));
+      curHd.appendChild(el("span", isVerified ? "dec allow" : "dec", isVerified ? "CHAIN VERIFIED ✓" : "SEALED"));
+      nCur.appendChild(curHd);
+      nCur.appendChild(el("div", "chain-hash", cp.record_sha256 || "—"));
+      cv.appendChild(nCur);
+      p.appendChild(cv);
+
+      // Clean hash digest list with click-to-expand + Copy button
+      var hList = el("div", "hash-list");
+      [
+        ["Record hash (SHA-256)", cp.record_sha256],
+        ["Previous chain hash", cp.prev_record_sha256],
+        ["Raw arguments SHA-256", cp.args_digest_sha256],
+        ["Final result SHA-256", cp.result_digest_sha256 || d.result_sha256],
+        ["Quarantine original SHA-256", cp.quarantine_digest_sha256 || d.quarantine_sha256],
+        ["Tool pin definition hash", cp.tool_pin_sha256 || (d.tool && d.tool.def_hash)],
+        ["Policy bundle digest", cp.policy_bundle_digest || (d.policy && d.policy.bundle_digest)]
+      ].forEach(function (row) {
+        if (!row[1]) return;
+        var hr = el("div", "hash-row");
+        hr.appendChild(el("span", "hk", row[0]));
+        var hv = el("span", "hv", row[1]);
+        hv.title = "Click to toggle full hash";
+        hv.style.cursor = "pointer";
+        hv.addEventListener("click", function () { hr.classList.toggle("expanded"); });
+        hr.appendChild(hv);
+        var cb = el("button", "btn", "Copy"); cb.type = "button"; cb.style.cssText = "height:24px;font-size:11px";
+        cb.addEventListener("click", function () { copyWithFeedback(cb, row[1], "Copy"); });
+        hr.appendChild(cb);
+        hList.appendChild(hr);
+      });
+      p.appendChild(hList);
+
+      // Call metadata + collapsible raw JSON
+      var metaBox = el("dl", "kv2 box");
+      kv(metaBox, "MCP method", cp.mcp_method || "tools/call");
+      kv(metaBox, "Integrity scheme", cp.scheme || "RFC 8785 · SHA-256 · Ed25519");
+      if (d.tool) {
+        kv(metaBox, "Tool & server", (d.tool.server ? d.tool.server + " / " : "") + (d.tool.name || "—"));
+        kv(metaBox, "Effect / class", (d.tool.effect || "—") + " · " + (d.tool.resource_class || "—"));
+        if (d.tool.resource_uri) kv(metaBox, "Resource URI", d.tool.resource_uri);
+      }
+      p.appendChild(metaBox);
+
+      var det = el("details");
+      det.style.cssText = "border:1px solid var(--line);border-radius:8px;padding:8px 12px;background:var(--s2)";
+      var sm = el("summary", "", "Raw safe forensic JSON record (expand)");
+      sm.style.cssText = "cursor:pointer;font:600 12px/1.3 var(--sans);color:var(--fg2)";
+      det.appendChild(sm);
+      var rawPre = el("pre", "wire-pre"); rawPre.style.marginTop = "8px";
+      rawPre.textContent = JSON.stringify(d, null, 2);
+      det.appendChild(rawPre);
+      p.appendChild(det);
+    })();
+
+    setTab(initialTab || "summary");
+    revealRecord(panel);
   }
+
   function closeD() { ++recordRequest; $("recordDetails").hidden = true; }
+  function jumpToPiiLab() {
+    if (location.hash !== "#telemetry") location.hash = "#telemetry";
+    else route();
+    var lab = $("dlpLabPanel");
+    if (lab) {
+      setTimeout(function () { try { lab.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) {} }, 80);
+    }
+  }
+  if ($("btnPiiLab")) $("btnPiiLab").addEventListener("click", jumpToPiiLab);
+  $("dPrev").addEventListener("click", function () { if (activeRecord && activeRecord.seq > 1) openD(activeRecord.seq - 1, activePanel, activeTab); });
+  $("dNext").addEventListener("click", function () { if (activeRecord) openD(activeRecord.seq + 1, activePanel, activeTab); });
+  $("dAnim").addEventListener("click", function () { animateRecordFlow(activeFlowSvg); });
+  $("dCopy").addEventListener("click", function () { if (activeRecord) copyWithFeedback($("dCopy"), JSON.stringify(activeRecord, null, 2), "Copy JSON"); });
   $("dX").addEventListener("click", closeD);
   document.addEventListener("keydown", function (k) { if (k.key === "Escape") closeD(); });
 
@@ -3140,17 +3923,59 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
       });
     });
   }
+  var telFilter = "all", telQuery = "";
+  if ($("telFilterSeg")) {
+    Array.prototype.forEach.call($("telFilterSeg").querySelectorAll("button"), function (b) {
+      b.addEventListener("click", function () {
+        telFilter = b.getAttribute("data-tflt") || "all";
+        Array.prototype.forEach.call($("telFilterSeg").querySelectorAll("button"), function (x) { x.classList.toggle("on", x === b); });
+        renderTelemetryStream();
+      });
+    });
+  }
+  if ($("telSearch")) {
+    $("telSearch").addEventListener("input", function () {
+      telQuery = this.value.trim().toLowerCase();
+      renderTelemetryStream();
+    });
+  }
+  function filteredTelRows() {
+    return feedNow.filter(function (e) {
+      if (telFilter === "block" && e.decision !== "BLOCK") return false;
+      if (telFilter === "dlp" && !isDLPEvent(e)) return false;
+      if (telFilter === "quarantine" && !e.quarantined) return false;
+      if (!telQuery) return true;
+      var argVals = e.args_preview ? Object.keys(e.args_preview).map(function (k) { return k + " " + e.args_preview[k]; }) : [];
+      var hay = ["#" + e.seq, e.agent, e.tool, e.decision, e.outcome, e.top_signal, e.summary || ""].concat(e.matched_rules || [], e.redacted_entities || [], argVals).join(" ").toLowerCase();
+      return hay.includes(telQuery);
+    });
+  }
+  if ($("telCopyBtn")) {
+    $("telCopyBtn").addEventListener("click", function () {
+      var lines = filteredTelRows().slice(0, 50).map(formatTelemetryLine).join("\n");
+      if (navigator.clipboard && lines) {
+        navigator.clipboard.writeText(lines).then(function () {
+          $("telCopyBtn").textContent = "Copied";
+          setTimeout(function () { $("telCopyBtn").textContent = "Copy JSONL"; }, 1400);
+        }).catch(function () {});
+      }
+    });
+  }
   function formatTelemetryLine(e) {
     var rules = (e.matched_rules || []).join(",") || "none";
     if (telFmt === "ocsf") {
       return JSON.stringify({
         class_uid: 6003,
+        seq: e.seq,
         activity: e.tool || e.kind,
         actor: { app_name: e.agent || "broker" },
         action: e.decision,
         disposition: e.outcome || "recorded",
+        risk_milli: e.risk_milli || 0,
         policy_rules: e.matched_rules || [],
         signal: e.top_signal || null,
+        redacted_entities: e.redacted_entities || [],
+        args_preview: e.args_preview || undefined,
         quarantined: !!e.quarantined
       });
     }
@@ -3160,36 +3985,181 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
         "event.sequence": e.seq,
         "event.action": e.tool || e.kind,
         "event.outcome": e.outcome || "success",
+        "event.risk_score": Number(((e.risk_milli || 0) / 10).toFixed(1)),
         "user.name": e.agent || "broker",
         "rule.name": rules,
         "threat.indicator.name": e.top_signal || null,
+        "dlp.redacted_entities": e.redacted_entities || [],
+        "mcp.args_preview": e.args_preview || undefined,
         "event.duration_us": e.latency_us || 0
       });
     }
     var parts = ["#" + e.seq, "agent=" + (e.agent || "broker"), "tool=" + (e.tool || e.event_type || e.kind), "outcome=" + (e.outcome || "recorded"), "rules=" + rules];
+    if (e.risk_milli) parts.push("risk=" + pct(e.risk_milli));
     if (e.top_signal) parts.push("signal=" + e.top_signal);
+    if ((e.redacted_entities || []).length) parts.push("redacted=[" + e.redacted_entities.join(",") + "]");
     if (e.step_up_outcome) parts.push("approval=" + e.step_up_outcome);
     if (e.quarantined) parts.push("quarantined=true");
+    var snip = previewSnippet(e.args_preview);
+    if (snip) parts.push("input={" + snip + "}");
+    else if (e.summary) parts.push("note=" + JSON.stringify(e.summary));
     return parts.join("  ");
   }
   function renderTelemetryStream() {
     var host = $("telStream");
     if (!host) return;
     clear(host);
-    var rows = feedNow.slice(0, 14);
-    if (!rows.length) { empty(host, "Waiting for live broker telemetry events."); return; }
-    $("telStreamSub").textContent = "latest " + rows.length + " of " + feedNow.length + " live events · click to inspect";
+    // Update PII / DLP stream summary strip
+    var strip = $("telDlpStrip");
+    if (strip) {
+      clear(strip);
+      var dlpCount = 0, entCounts = {};
+      feedNow.forEach(function (e) {
+        if (isDLPEvent(e)) dlpCount++;
+        (e.redacted_entities || []).forEach(function (ent) { entCounts[ent] = (entCounts[ent] || 0) + 1; });
+      });
+      strip.appendChild(el("span", "", "PII / DLP events: " + dlpCount + " of " + feedNow.length + " live records"));
+      var ents = Object.keys(entCounts).sort(function (a, b) { return entCounts[b] - entCounts[a]; });
+      var pWrap = el("div", "pii-pills");
+      pWrap.style.marginTop = "0";
+      if (ents.length) {
+        ents.slice(0, 6).forEach(function (ent) { pWrap.appendChild(entityPill(ent + " ×" + entCounts[ent])); });
+      } else {
+        pWrap.appendChild(el("span", "cap", "Use the Live PII Redaction Lab above or send a DLP test call"));
+      }
+      strip.appendChild(pWrap);
+    }
+
+    var filtered = filteredTelRows();
+    var rows = filtered.slice(0, 50);
+    if (!rows.length) { empty(host, feedNow.length ? "No telemetry events match this filter." : "Waiting for live broker telemetry events."); $("telStreamSub").textContent = "0 matching events"; return; }
+    $("telStreamSub").textContent = "showing " + rows.length + " of " + filtered.length + " matching (" + feedNow.length + " total) · click to inspect";
     rows.forEach(function (e) {
       var line = el("div", "tline");
       line.tabIndex = 0;
       line.appendChild(el("span", "t-ts", hms(e.ts)));
       var dc = el("span"); dc.appendChild(decBadge(e.decision)); line.appendChild(dc);
-      line.appendChild(el("span", "t-msg", formatTelemetryLine(e)));
+      var msg = el("span", "t-msg");
+      msg.appendChild(renderRedactedText(formatTelemetryLine(e)));
+      line.appendChild(msg);
       line.appendChild(el("span", "t-dur", e.latency_us > 0 ? fmtUS(e.latency_us) : "—"));
       line.addEventListener("click", function () { openD(e.seq, line.closest(".panel")); });
       line.addEventListener("keydown", function (k) { if (k.key === "Enter") openD(e.seq, line.closest(".panel")); });
       host.appendChild(line);
     });
+  }
+
+  /* ---------- Live PII & Secret Redaction Lab ---------- */
+  var dlpPresets = {
+    indian: {
+      path: "$.body",
+      text: "Onboard employee Priya Sharma: Aadhaar 234567890124, PAN ABCPD1234E, phone +91 98765 43210, email priya.sharma@acme.in"
+    },
+    payment: {
+      path: "$.body",
+      text: "Refund card 4532-0151-1283-0366, wire payout to IBAN DE89370400440532013000, tax ID SSN 123-45-6789"
+    },
+    secrets: {
+      path: "$.body",
+      text: "Deploy release with token ghp_a1B2c3D4e5a1B2c3D4e5a1B2c3D4e5f6G7h8 and notify security@acme.in"
+    },
+    otp: {
+      path: "$.otp",
+      text: "847291"
+    },
+    clean: {
+      path: "$.body",
+      text: "Please summarize the Q3 engineering roadmap and ticket HR-1042 before Thursday's review."
+    }
+  };
+  var dlpTimer = null, dlpReqId = 0;
+  function paintDLPLab(rawText, res) {
+    var rcptHost = $("dlpRawView"), outHost = $("dlpOutView"), metaHost = $("dlpMeta"), clsBadge = $("dlpLabClass");
+    if (!rcptHost || !outHost) return;
+    clear(rcptHost); clear(outHost); clear(metaHost);
+    var hits = res.hits || [];
+
+    // Left: Broker-redacted output with styled [REDACTED:...] badges (never shows raw secrets)
+    outHost.appendChild(renderRedactedText(res.redacted || (rawText ? "" : "Enter synthetic test text above.")));
+
+    // Right: Zero-Trust Detection Receipt — metadata & SHA-256 commitments ONLY (zero raw values)
+    if (hits.length) {
+      var tbl = el("table", "red-tbl");
+      var th = el("thead"), hr = el("tr");
+      ["Entity", "Offset", "Class", "SHA-256 commitment"].forEach(function (h) { hr.appendChild(el("th", "", h)); });
+      th.appendChild(hr); tbl.appendChild(th);
+      var tb = el("tbody");
+      hits.forEach(function (h) {
+        var r = el("tr");
+        var eTd = el("td"); eTd.appendChild(entityPill(h.entity || h.kind)); r.appendChild(eTd);
+        r.appendChild(el("td", "", h.start_u16 + ".." + h.end_u16 + " (" + h.length + "B)"));
+        r.appendChild(el("td", "", h.class || "Confidential"));
+        r.appendChild(el("td", "", h.sha256 || "—"));
+        tb.appendChild(r);
+      });
+      tbl.appendChild(tb);
+      rcptHost.appendChild(tbl);
+    } else {
+      var msg = el("div", "cap", rawText ? "0 sensitive spans detected — payload passes cleanly without redaction." : "Select a synthetic preset or enter test text above.");
+      msg.style.padding = "10px 12px";
+      rcptHost.appendChild(msg);
+    }
+
+    var mc = res.max_class || "Public";
+    if (clsBadge) {
+      clsBadge.textContent = mc + " · " + (res.hit_count || 0) + " redacted";
+      clsBadge.className = "dec " + (mc === "Restricted" ? "block" : mc === "Confidential" ? "monitor" : "allow");
+    }
+    $("dlpLabSub").textContent = "Scanned in " + fmtUS(res.latency_us || 0) + " · " + (res.hit_count || 0) + " sensitive span" + ((res.hit_count || 0) === 1 ? "" : "s") + " masked · zero raw values stored";
+
+    if ((res.entities || []).length) {
+      metaHost.appendChild(el("span", "cap", "Masked entity types:"));
+      res.entities.forEach(function (ent) { metaHost.appendChild(entityPill(ent)); });
+      metaHost.appendChild(el("span", "cap", " · Raw values never leave the redaction boundary or touch the audit log."));
+    } else {
+      metaHost.appendChild(el("span", "cap", "No PII or secrets found — payload passes cleanly."));
+    }
+  }
+  function runDLPLab() {
+    var inp = $("dlpInput"), pathSel = $("dlpPathSel");
+    if (!inp) return;
+    var text = inp.value || "", path = (pathSel && pathSel.value) || "$.body";
+    var reqId = ++dlpReqId;
+    fetch("/api/dlp/redact", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: text, path: path })
+    }).then(function (r) {
+      if (!r.ok) throw Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (res) {
+      if (reqId === dlpReqId) paintDLPLab(text, res);
+    }).catch(function () {
+      if (reqId === dlpReqId && $("dlpOutView")) $("dlpOutView").textContent = "DLP scanner request failed.";
+    });
+  }
+  if ($("dlpLabPanel")) {
+    Array.prototype.forEach.call($("dlpLabPanel").querySelectorAll("[data-dlp-preset]"), function (b) {
+      b.addEventListener("click", function () {
+        var p = dlpPresets[b.getAttribute("data-dlp-preset")];
+        if (!p) return;
+        $("dlpInput").value = p.text;
+        if ($("dlpPathSel")) $("dlpPathSel").value = p.path;
+        runDLPLab();
+      });
+    });
+    if ($("dlpRunBtn")) $("dlpRunBtn").addEventListener("click", runDLPLab);
+    if ($("dlpClearBtn")) $("dlpClearBtn").addEventListener("click", function () { $("dlpInput").value = ""; runDLPLab(); });
+    if ($("dlpPathSel")) $("dlpPathSel").addEventListener("change", runDLPLab);
+    if ($("dlpInput")) {
+      $("dlpInput").addEventListener("input", function () {
+        clearTimeout(dlpTimer);
+        dlpTimer = setTimeout(runDLPLab, 220);
+      });
+      // Preload Indian PII demo so the lab is immediately useful on open
+      $("dlpInput").value = dlpPresets.indian.text;
+      runDLPLab();
+    }
   }
 
   function drawAwsCharts() {

@@ -327,8 +327,12 @@ func (g *Gateway) finishRefused(ctx context.Context, c *call, out Responder) {
 	scope := g.securityScope(rc.principal)
 	g.d.Sessions.Apply(scope, delta)
 	v := c.verdict
-	_ = g.audit(ctx, rc, core.AuditInput{Kind: core.KindCallRefused, Tool: g.auditTool(c), Verdict: &v, Outcome: core.OutcomeRefused,
-		Signals: c.signals, StepUp: c.stepUp, TrustBefore: c.dctx.Session.Trust.Score(), TrustAfter: g.trustScore(scope), FailMode: c.failMode})
+	in := core.AuditInput{Kind: core.KindCallRefused, Tool: g.auditTool(c), Verdict: &v, Outcome: core.OutcomeRefused,
+		Signals: c.signals, StepUp: c.stepUp, TrustBefore: c.dctx.Session.Trust.Score(), TrustAfter: g.trustScore(scope), FailMode: c.failMode}
+	if g.d.IncludeRedactedArgs {
+		in.ResultRedacted = refusalPreview(v)
+	}
+	_ = g.audit(ctx, rc, in)
 	_ = out.Reply(jsonrpc.Response(rc.msg.ID, refusal(rc.era, v, rc.decision)), 200, nil)
 }
 
@@ -343,7 +347,7 @@ func (g *Gateway) auditTool(c *call) *core.AuditTool {
 	if g.d.IncludeRedactedArgs {
 		redact := func(string, string) string { return "" }
 		if g.d.Detect != nil {
-			redact = g.d.Detect.RedactKeyed
+			redact = g.d.Detect.RedactKeyedTyped
 		}
 		t.ArgsRedacted = argsPreview(c.p.Arguments, redact)
 	}
@@ -682,7 +686,37 @@ func (g *Gateway) completeCall(ctx context.Context, c *call, rv core.Verdict, re
 	if result != nil {
 		in.ResultSHA256 = sha(result)
 	}
+	if g.d.IncludeRedactedArgs {
+		if result != nil {
+			redact := func(string, string) string { return "" }
+			if g.d.Detect != nil {
+				redact = g.d.Detect.RedactKeyedTyped
+			}
+			in.ResultRedacted = argsPreview(result, redact)
+		} else if rv.Action == core.ActionWithhold {
+			in.ResultRedacted = refusalPreview(rv)
+		}
+	}
 	return g.audit(ctx, rc, in)
+}
+
+func refusalPreview(v core.Verdict) map[string]string {
+	out := map[string]string{
+		"$.status": "blocked_by_broker",
+	}
+	if v.Action != "" {
+		out["$.action"] = string(v.Action)
+	}
+	if v.Agent.Code != "" {
+		out["$.code"] = v.Agent.Code
+	}
+	if v.Agent.Reason != "" {
+		out["$.reason"] = v.Agent.Reason
+	}
+	if v.Agent.Hint != "" {
+		out["$.hint"] = v.Agent.Hint
+	}
+	return out
 }
 
 func mergeDelta(a, b core.SessionDelta) core.SessionDelta {
