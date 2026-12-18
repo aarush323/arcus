@@ -29,3 +29,16 @@ deploy/cache/
 /zt-verify
 /zt-bench
 /broker
+
+# Operator machines and local demo coordinates (never commit)
+.DS_Store
+*.log
+.env
+.env.*
+!.env.example
+deploy/demo.local.env
+deploy/.env.aws
+.idea/
+.vscode/
+*.swp
+*~

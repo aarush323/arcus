@@ -3,7 +3,7 @@
 **Competition:** Techfest IIT Bombay × Zscaler — ZeroTrust AI: Securing the Agentic Enterprise  
 **Team:** `Dear_basketball` — Aarush Oak, Prathamesh Kinagi, Aayush Kulkarni, Arnav Kulkarni (PICT, Pune)  
 **System:** Arcus — Inline Zero-Trust Security Gateway for MCP AI Agents  
-**Repository:** `github.com/aarush323/zscalerthon` (MIT License · frozen submission tag: `submission-r1` on `main`)
+**Repository:** [github.com/aarush323/arcus](https://github.com/aarush323/arcus) (MIT). Go module path: `github.com/aarush323/zscalerthon`. Frozen submission tag: `submission-r1`.
 
 ---
 

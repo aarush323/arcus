@@ -452,7 +452,7 @@ sequenceDiagram
     B->>T: tool usable again — under the approved definition only
 ```
 
-Demo: `scripts/demo-pins.sh` mutates a tool description live, shows the block, then re-approves with a signed bundle — zero restarts.
+Demo: `TestSignedPinReapprovalWithoutRestart` mutates a tool description, shows the block, then re-approves with a signed bundle — zero restarts.
 
 ---
 
@@ -583,18 +583,16 @@ Covered in §11: definition hash changes mid-flight → tool disappears from `to
 ## 16. Try it / read next
 
 ```bash
-sh scripts/demo.sh            # full zero-trust stack (mTLS + ZT_STRICT_MODE) + 7 live calls
-sh scripts/demo-theatre.sh    # 4 attack scenarios + live audit-tamper detection
-sh scripts/demo-pins.sh       # rug-pull → block → signed re-approval (§11)
+docker compose -f deploy/docker-compose.yml up --build
+sh scripts/demo.sh --compose          # scripted scenario against that stack
 # 50-agent scale mode (Nginx L4 + 4 ONNX workers + 64-record group commit):
 docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml up -d
 # Multi-MCP mode (/mcp/core + /mcp/hr with server-scoped pins):
 docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml -f deploy/docker-compose.multimcp.yml up -d
-# AWS EC2 public demo (adds Caddy Let's Encrypt :443 → SOC + offline SAN re-signer):
-ZT_PUBLIC_IP=<ip> ZT_SOC_DOMAIN=<domain> docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml -f deploy/docker-compose.multimcp.yml -f deploy/docker-compose.aws.yml up -d
-# Live AWS multi-agent demo launchers:
-sh scripts/demo-aws-20agents.sh   # 20-agent + 50-burst + saturation stress CLI
-sh scripts/demo-aws-hydrogen.sh   # 20 parallel autonomous live AI agents
+# AWS EC2 public demo (Caddy on :443, offline SAN re-signer). Set the address in .env.aws.
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml -f deploy/docker-compose.multimcp.yml -f deploy/docker-compose.approver.yml -f deploy/docker-compose.observability.yml -f deploy/docker-compose.aws.yml up -d
+# Remote scripted demo, including Hydrogen subagents, after deploy/demo.local.env sets ZT_PUBLIC_IP:
+sh scripts/demo.sh --tailscale --hydrogen
 # then open https://127.0.0.1:8090/console (or https://<ZT_SOC_DOMAIN>/console on AWS)
 ```
 

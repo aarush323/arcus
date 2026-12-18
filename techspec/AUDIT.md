@@ -203,7 +203,7 @@ Checkpoints are written to `<ZT_AUDIT_CHECKPOINT_DIR>/<seq:012d>.ckpt` via temp-
 
 #### Key handling & rotation
 - **Algorithm:** Ed25519 (`crypto/ed25519`, stdlib), encoded in C2SP `note` vkey/skey format.
-- **Broker key:** `ZT_AUDIT_KEY_PATH` (mode `0400`), loaded once at startup inside `internal/audit` only — never accessible to proxy, policy, or detector packages. `config.CheckKeyModes` runs first (`internal/config/keymode.go`, TM-41 S2) and refuses startup when the key is readable by group or others, or when the public keyring is writable by them, naming the setting and the fix. The demo stack runs `zt-witness` in a separate container, UID and key, so a stolen broker key alone cannot rewrite history silently. See `deploy/Dockerfile.witness` and `scripts/demo-theatre.sh` act 5.
+- **Broker key:** `ZT_AUDIT_KEY_PATH` (mode `0400`), loaded once at startup inside `internal/audit` only — never accessible to proxy, policy, or detector packages. `config.CheckKeyModes` runs first (`internal/config/keymode.go`, TM-41 S2) and refuses startup when the key is readable by group or others, or when the public keyring is writable by them, naming the setting and the fix. The demo stack runs `zt-witness` in a separate container, UID and key, so a stolen broker key alone cannot rewrite history silently. See `deploy/Dockerfile.witness` and the tamper act in `scripts/demo.sh`.
 - **Key rotation:** Operator generates a new Ed25519 keypair, appends the new verifier line to the public keyring (`ZT_AUDIT_PUBKEY_PATH`, retaining all prior public keys so historical checkpoints verify), replaces `ZT_AUDIT_KEY_PATH`, and sends `SIGUSR1` (or restarts). `note.VerifierList` dispatches by 4-byte key hash automatically.
 - **Judge verification:** Judges receive only the public keyring file (`audit.pub`, plus `witness.pub` if witness is active) and run `zt-verify`. No secret material is required for verification.
 
@@ -476,7 +476,7 @@ Plus:
 - Concurrency test (`go test -race`): 64 goroutines appending concurrently during rotation and checkpointing; verify resulting log exits 0.
 
 #### Live Video Demo Script (~45 seconds)
-Shipped at `scripts/demo-tamper.sh` (operates on a temp copy of the Bronze run's audit directory so the submitted Bronze log stays untouched):
+The five tamper classes are `TestTamperSuiteD9` in `internal/audit/tamper_test.go` (a temp copy of the log, so the submitted Bronze log stays untouched). `scripts/demo.sh --local` and `--tailscale` also ask `zt-verify` to name a one-byte edit:
 ```bash
 # 1. Verify intact Bronze audit log + witness anchor (exit 0)
 zt-verify check --log "$DEMO/audit.jsonl" --pubkey "$DEMO/audit.pub" \

@@ -1,5 +1,7 @@
 # Arcus finals rehearsal
 
+> Internal rehearsal notes from before the 18 December 2026 finals. Public overview, benchmarks, and the quickstart are in the root [`README.md`](../README.md).
+
 ## Open with one decision
 
 “An investigator is allowed to read logs. Someone else controls a string inside those logs. If the agent mistakes that string for an instruction to change logging, whose authority should it have? Arcus verifies the caller, checks the proposed action against enterprise policy before dispatch, inspects whatever comes back, and records evidence for independent review.”
@@ -116,7 +118,7 @@ Keep the submission boundary clear: `submission-r1` (`9592d73`) is the frozen co
 
 ### Post-optimization live AWS `c7i.2xlarge` verification (`0cd1290`, Dec 17)
 
-Same host (`i-056565e2d23fc024a`, `c7i.2xlarge`, `ap-southeast-2`, loopback mTLS + JWT + full ML + witnessed audit) after landing commit `8fd9e6e` (4,096-entry deterministic LRU leaf cache + in-batch dedupe, ASCII fast paths, single-chunk/length-bucketed ONNX batching, `defaultFlushWait: 250µs`):
+Same host (`c7i.2xlarge`, `ap-southeast-2`, loopback mTLS + JWT + full ML + witnessed audit) after landing commit `8fd9e6e` (4,096-entry deterministic LRU leaf cache + in-batch dedupe, ASCII fast paths, single-chunk/length-bucketed ONNX batching, `defaultFlushWait: 250µs`):
 
 | Concurrency Tier (`aws-demo --stress`) | Wall Time | Calls | Errors | `p50` | `p95` | `p99` | vs. Baseline `p99` |
 |---|---:|---:|---:|---:|---:|---:|---:|

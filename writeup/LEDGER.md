@@ -221,7 +221,7 @@ Raw material for the proposal (5 pages), the evaluation report, the video and th
 - **Others:** Minimal hash-chain verifiers return a boolean pass/fail or stop at the first hash mismatch without distinguishing edit vs insert vs delete vs reorder vs tail truncation vs full rewrite.
 - **Gap:** Operators and incident responders (and contest judges) cannot tell from a generic "hash mismatch" whether an entry was edited, deleted, reordered, or truncated.
 - **Ours:** `zt-verify` uses a 2-record lookahead plus checkpoint/anchor cross-checks to classify 10 distinct tamper classes (`MODIFIED`, `INSERTED`, `DELETED_GAP`, `REORDERED`, `TRUNCATED`, `FULL_REWRITE_SUSPECTED`, `BAD_SIGNATURE`, `BAD_CHECKPOINT`, `ROTATION_BROKEN`, `PARTIAL_TAIL`), naming the exact file, line, `seq`, expected vs actual digest, and cascade count in both human and `--json` formats. [AUDIT D8, D9](../techspec/AUDIT.md)
-- **Proof to build:** 16-case table-driven tamper suite in `internal/audit/tamper_test.go` + live demo script `scripts/demo-tamper.sh`.
+- **Proof to build:** 16-case table-driven tamper suite in `internal/audit/tamper_test.go`, plus the one-byte edit in `scripts/demo.sh`.
 - **Status:** designed.
 
 ## Policy

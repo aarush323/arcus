@@ -1,6 +1,8 @@
-# Handoff — Arcus (Demo Video & Final Submission Ready)
+# Handoff — Arcus (engineering snapshot, 1 December 2026)
 
-Updated **2026-12-01** on `main` (`github.com/aarush323/zscalerthon`, still **private** — flip to **Public** before the 8th Dec deadline).
+> **18 December 2026:** Team `Dear_basketball` won Techfest IIT Bombay × Zscaler ZeroTrust AI (₹3 lakh). The public repository is [aarush323/arcus](https://github.com/aarush323/arcus). The Go module path is still `github.com/aarush323/zscalerthon`. The checklist in §4 is the pre-deadline snapshot from 1 December.
+
+Updated **2026-12-01** on `main`.
 
 ## 1. Current State (100% Engineering & Eval Complete)
 
@@ -32,9 +34,9 @@ Read **`writeup/DEMO_SCRIPT.md`** first — it has the exact narration, screen l
 ### One-command local demo stack (for Acts 0, 1, 4, 5):
 ```sh
 git pull origin main
-sh scripts/demo.sh                 # brings up broker, tools, approver, SOC console
-# Open http://127.0.0.1:8090 (landing page) and http://127.0.0.1:8090/console (live SOC)
-sh scripts/demo-theatre.sh         # runs all 4 outcomes + tamper detection live
+docker compose -f deploy/docker-compose.yml up --build
+sh scripts/demo.sh --compose       # scripted scenario against that stack
+# Console: https://127.0.0.1:8090/console
 ```
 
 ### Optional: show the Docker judge container live (for Act 2):
@@ -59,5 +61,5 @@ docker build --platform linux/amd64 -f deploy/Dockerfile.broker -t arcus-sentine
    (cd writeup/latex && pdflatex -interaction=nonstopmode index.tex && pdflatex -interaction=nonstopmode index.tex && cp index.pdf ../INDEX.pdf && rm -f index.aux index.log index.out index.pdf)
    ```
 3. Commit & push that final pin to `main`.
-4. **Flip `github.com/aarush323/zscalerthon` from Private → Public** (MIT license already in `LICENSE`).
+4. Public repository: `github.com/aarush323/arcus` (MIT, see `LICENSE`).
 5. Upload `PROPOSAL.pdf`, `EVAL_REPORT.pdf`, `INDEX.pdf`, `architecture.pdf`, `BRONZE_PROOF.md`, and the Demo Video into **one public Google Drive folder** ("Anyone with the link can view") and submit the link on the Techfest portal.

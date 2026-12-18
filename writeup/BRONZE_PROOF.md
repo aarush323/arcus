@@ -1,6 +1,6 @@
 # Arcus — Bronze Milestone & Audit Proof
 
-- **Repository:** `https://github.com/aarush323/zscalerthon`
+- **Repository:** `https://github.com/aarush323/arcus` (Go module path `github.com/aarush323/zscalerthon`)
 - **Branch / Tag:** `main` (tag `submission-r1`; bronze run verified on identical broker container image from `ac2bfec`, no broker runtime changes since)
 - **Container Image:** `arcus-sentinel-broker:judge` (`linux/amd64`, `--cpus 4`, `--memory 8g`, offline distroless, baked-in ONNX `bge-small-en-v1.5-ft-fp32` + `potion-base-8M`)
 - **Sandbox Version:** Sentinel Sandbox v1.1.0

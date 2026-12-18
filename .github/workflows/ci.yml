@@ -101,10 +101,11 @@ jobs:
         id: cfg
         env:
           ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          INSTANCE_ID: ${{ secrets.AWS_INSTANCE_ID }}
         run: |
-          if [ -z "$ROLE_ARN" ]; then
+          if [ -z "$ROLE_ARN" ] || [ -z "$INSTANCE_ID" ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::AWS_DEPLOY_ROLE_ARN is not configured in environment 'aws-production'; skipping VM deploy."
+            echo "::notice::AWS deploy skipped. Set AWS_DEPLOY_ROLE_ARN and AWS_INSTANCE_ID on environment 'aws-production'."
           else
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           fi
@@ -119,7 +120,7 @@ jobs:
       - name: deploy approved commit to AWS EC2 via SSM (zero inbound SSH)
         if: steps.cfg.outputs.enabled == 'true'
         env:
-          INSTANCE_ID: i-056565e2d23fc024a
+          INSTANCE_ID: ${{ secrets.AWS_INSTANCE_ID }}
           TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
@@ -162,7 +163,7 @@ jobs:
           __COMPOSE__ up -d --force-recreate caddy
           __COMPOSE__ ps
           SOC_URL="${ZT_SOC_ORIGIN:-${ZT_SOC_DOMAIN:+https://$ZT_SOC_DOMAIN}}"
-          SOC_URL="${SOC_URL:-http://100.86.112.16}"
+          SOC_URL="${SOC_URL:-https://127.0.0.1:8090}"
           for _ in $(seq 1 30); do
             BROKER_UP=$(docker inspect --format '{{.State.Running}}' "$(__COMPOSE__ ps -q broker)" 2>/dev/null || echo false)
             SOC_UP=$(docker inspect --format '{{.State.Running}}' "$(__COMPOSE__ ps -q soc)" 2>/dev/null || echo false)

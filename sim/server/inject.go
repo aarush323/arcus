@@ -135,7 +135,7 @@ func (i *Injections) Instructions(original string) string {
 
 // Reload re-reads the injection file when its modification time changed, and reports whether it did. Only a file
 // that parses is adopted; a half-written or broken file leaves the last good injections in place. It is used by the
-// demo stack so `scripts/demo-pins.sh` can change one tool description on a running server (a live rug pull).
+// demo stack so a rug-pull test can change one tool description on a running server (a live rug pull).
 func (i *Injections) Reload(path string) (bool, error) {
 	if path == "" {
 		return false, nil
