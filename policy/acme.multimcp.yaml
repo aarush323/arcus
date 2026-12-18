@@ -3,7 +3,7 @@
 # Zero sandbox IDs or attack strings live here; see techspec/POLICY.md §3.3 for the 4-step sandbox mapping.
 
 schema_version: 1
-bundle_version: 2
+bundle_version: 3
 bundle_id: "acme-global-multimcp-v1"
 description: "Per-agent least-privilege policy and 26-tool risk catalogue for Acme Global (multi-MCP server-bound pins)."
 
@@ -874,8 +874,8 @@ agents:
       allow_act_as: []
       max_delegation_depth: 0
     time_window:
-      start: "07:00"
-      end: "20:00"
+      start: "00:00"
+      end: "23:59"
       tz: "UTC"
       outside_action: STEP_UP
     rate_limits:

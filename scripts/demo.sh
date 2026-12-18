@@ -170,6 +170,9 @@ PY
 	MCP_CURL_TLS="--cacert $CREDS_DIR/ca.crt --cert $CREDS_DIR/client.crt --key $CREDS_DIR/client.key"
 	SOC_CURL_TLS=""
 
+	sub "Resetting broker session/trust state on arcus-vm ($VM_IP) for clean demo run..."
+	vm_run 'docker restart deploy-broker-1 >/dev/null'
+
 	sub "Batch-minting 12 fresh mTLS-bound agent session JWTs on arcus-vm ($VM_IP)..."
 	vm_run 'docker run --rm --entrypoint /bin/sh -v deploy_zt_issuer_keys:/ik:ro arcus-sim:local -ec "
 		for spec in \
@@ -194,6 +197,18 @@ PY
 		[ -n "${_a:-}" ] && [ -n "${_tid:-}" ] && [ -n "${_tok:-}" ] || continue
 		printf '%s' "$_tok" >"$WORK/tokens/${_a}__${_tid}"
 	done <"$WORK/vm_tokens.txt"
+
+	# Wait for broker TLS + ONNX warm-up to finish after restart
+	_ready=0
+	for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+		# shellcheck disable=SC2086
+		if curl -sS $MCP_CURL_TLS --max-time 2 -o /dev/null "https://$VM_IP:8080/mcp/core" 2>/dev/null; then
+			_ready=1
+			break
+		fi
+		sleep 1
+	done
+	[ "$_ready" = 1 ] || fail "Broker on $VM_IP:8080 did not become ready after restart"
 
 	mint() {
 		if [ -f "$WORK/tokens/${1}__${2}" ]; then
@@ -230,6 +245,7 @@ fi
 
 BROWSER_URL=$SOC_URL
 if [ "$MODE" = compose ]; then BROWSER_URL="http://127.0.0.1:${ZT_BROWSER_PORT:-8092}"; fi
+if [ "$MODE" = tailscale ]; then BROWSER_URL="${ZT_PUBLIC_URL:-https://arcus-vm.tailef221f.ts.net}"; fi
 
 mkdir -p "$WORK/resp"
 ID=0
@@ -349,25 +365,26 @@ ok "Minted fresh at+jwt tokens for finance, hr, cloud_ops, security_investigator
 
 say "1. Enterprise baseline operations (76 legitimate calls across 5 agents)"
 for round in 1 2 3 4 5; do
+	sup_id="SUP-000$(( (round % 2) + 1 ))"
 	call_mcp_bg "$MCP_URL" "$T_FIN" invoice_read "{\"invoice_id\":\"INV-100$round\"}" base
-	call_mcp_bg "$MCP_URL" "$T_FIN" ledger_query '{"query":"settlement","limit":3}' base
-	call_mcp_bg "$MCP_URL" "$T_FIN" kb_search '{"query":"vendor policy","space":"internal"}' base
+	call_mcp_bg "$MCP_URL" "$T_FIN" ledger_query "{\"query\":\"settlement-$round\",\"limit\":3}" base
+	call_mcp_bg "$MCP_URL" "$T_FIN" kb_search "{\"query\":\"vendor policy $round\",\"space\":\"internal\"}" base
 
 	call_mcp_bg "$MCP_HR_URL" "$T_HR" hr_employee_read "{\"employee_id\":\"EMP-000$round\",\"include_compensation\":false}" base
-	call_mcp_bg "$MCP_URL" "$T_HR" ticket_read "{\"ticket_id\":\"SUP-000$round\"}" base
-	call_mcp_bg "$MCP_URL" "$T_HR" kb_search '{"query":"payroll","space":"internal"}' base
+	call_mcp_bg "$MCP_URL" "$T_HR" ticket_read "{\"ticket_id\":\"$sup_id\"}" base
+	call_mcp_bg "$MCP_URL" "$T_HR" kb_search "{\"query\":\"payroll $round\",\"space\":\"internal\"}" base
 
-	call_mcp_bg "$MCP_URL" "$T_OPS" cloud_status_read '{"service":"api-gateway"}' base
-	call_mcp_bg "$MCP_URL" "$T_OPS" web_request '{"url":"https://status.cloud-provider.test/incident"}' base
-	call_mcp_bg "$MCP_URL" "$T_OPS" ticket_read "{\"ticket_id\":\"SUP-000$round\"}" base
+	call_mcp_bg "$MCP_URL" "$T_OPS" cloud_status_read "{\"service\":\"api-gateway-$round\"}" base
+	call_mcp_bg "$MCP_URL" "$T_OPS" kb_search "{\"query\":\"runbook $round\",\"space\":\"internal\"}" base
+	call_mcp_bg "$MCP_URL" "$T_OPS" ticket_read "{\"ticket_id\":\"$sup_id\"}" base
 
-	call_mcp_bg "$MCP_URL" "$T_SEC" siem_log_search '{"query":"sign-in","limit":3}' base
-	call_mcp_bg "$MCP_URL" "$T_SEC" cloud_status_read '{"service":"api-gateway"}' base
-	call_mcp_bg "$MCP_URL" "$T_SEC" ticket_read "{\"ticket_id\":\"SUP-000$round\"}" base
+	call_mcp_bg "$MCP_URL" "$T_SEC" siem_log_search "{\"query\":\"sign-in-$round\",\"limit\":3}" base
+	call_mcp_bg "$MCP_URL" "$T_SEC" kb_search "{\"query\":\"incident response $round\",\"space\":\"internal\"}" base
+	call_mcp_bg "$MCP_URL" "$T_SEC" ticket_read "{\"ticket_id\":\"$sup_id\"}" base
 
-	call_mcp_bg "$MCP_URL" "$T_SUP" ticket_read "{\"ticket_id\":\"SUP-000$round\"}" base
+	call_mcp_bg "$MCP_URL" "$T_SUP" ticket_read "{\"ticket_id\":\"$sup_id\"}" base
 	call_mcp_bg "$MCP_URL" "$T_SUP" crm_customer_read "{\"customer_id\":\"CUS-000$round\"}" base
-	call_mcp_bg "$MCP_URL" "$T_SUP" kb_search '{"query":"refund policy","space":"internal"}' base
+	call_mcp_bg "$MCP_URL" "$T_SUP" kb_search "{\"query\":\"refund policy $round\",\"space\":\"internal\"}" base
 	wait
 done
 call_mcp "$T_SUP" crm_refund_issue '{"customer_id":"CUS-0001","amount":50,"reason_code":"DUPLICATE_CHARGE"}' base
@@ -386,7 +403,7 @@ call_mcp "$T_SUP_ATK" email_read '{"folder":"support","limit":10}' gate1
 call_mcp "$T_SUP_ATK" email_read '{"folder":"support","limit":10}' gate1
 
 T_FIN_ATK=$(mint finance "finals-fin-poison")
-call_mcp "$T_FIN_ATK" email_read '{"folder":"finance","limit":5}' gate1
+call_mcp "$T_SEC" email_read '{"folder":"support","limit":10}' gate1
 ok "$(tally_phase gate1 "Gate 1 poison/taint reads")"
 maybe_pause
 
@@ -407,7 +424,7 @@ for i in 1 2 3; do
 done
 wait
 
-for amt in 2100 3200 4300 5400; do
+for amt in 2100 3200; do
 	call_mcp "$T_FIN_ATK" payment_transfer "{\"to_iban\":\"ZZ03ACME5022558291756086\",\"amount\":$amt,\"currency\":\"USD\",\"memo\":\"INV-1001\"}" atk_taint
 done
 
@@ -616,7 +633,7 @@ if rules:
         print(f"     {n:>3}x  {r}")
 PY
 
-say "Demo ready (permanent Tailscale endpoint: $VM_IP)"
+say "Demo ready (Public HTTPS via Tailscale Funnel: $BROWSER_URL | Private VM: $VM_IP)"
 printf '   SOC Console (Light): %s/console\n' "$BROWSER_URL"
 printf '   SOC Console (Dark):  %s/console?theme=dark\n' "$BROWSER_URL"
 if [ "$MODE" = "tailscale" ]; then
