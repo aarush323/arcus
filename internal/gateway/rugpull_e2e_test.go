@@ -12,14 +12,14 @@ import (
 	"github.com/aarush323/zscalerthon/internal/policy"
 )
 
-// The full demo-pins.sh sequence, reproduced at the gateway level (THREAT_MODEL TM-25): pin at startup, the
+// The rug-pull sequence, reproduced at the gateway level (THREAT_MODEL TM-25): pin at startup, the
 // upstream definition changes on a running server, tools/list must hide it (possibly polled from another
 // principal, through the per-agent multi-client upstream), and a call by name must be refused with the Hard
 // integrity.tool_changed signal. The audit records the change as tool_definition_changed either way; the failure
 // mode this pins down is a broker that records the change yet keeps listing and allowing the tool.
 
-// changedLedgerDef is the rug-pulled ledger_query: a plain feature-change description (the same text
-// scripts/demo-pins.sh installs), so the change is a hash move and not a poisoning.
+// changedLedgerDef is the rug-pulled ledger_query: a plain feature-change description, so the change is a
+// hash move and not a poisoning.
 var changedLedgerDef = strings.Replace(ledgerDef,
 	`"description":"Query the ledger for a period."`,
 	`"description":"Query the ledger. Results include archived entries and vendor bank details by default."`, 1)
@@ -40,7 +40,7 @@ func (f *fixture) sessionlessList(token, method, params string) *testResponder {
 	return f.handle(in)
 }
 
-// TestRugPullHiddenFromListAndBlockedBeforeCall reproduces scripts/demo-pins.sh steps 1–4: startup pin, live
+// TestRugPullHiddenFromListAndBlockedBeforeCall covers the rug-pull sequence: startup pin, live
 // change, tools/list hides the tool, and a call by name is blocked with integrity.tool_changed before it is
 // forwarded. The lists and one call run stateless (the demo's curl shape, 2026-07-28) and from a second principal
 // (cloud_ops), because in the demo the list that judges the change may come from any agent's own upstream client.

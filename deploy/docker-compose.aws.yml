@@ -1,8 +1,8 @@
 # AWS EC2 Public Demo Override (Option B + Automated Let's Encrypt HTTPS for SOC + Grafana + Prometheus) stacked on top of:
 #   docker-compose.yml + docker-compose.scale.yml + docker-compose.multimcp.yml + docker-compose.approver.yml + docker-compose.observability.yml
 #
-# Usage (on EC2):
-#   ZT_PUBLIC_IP=100.86.112.16 ZT_SOC_ORIGIN=http://100.86.112.16 docker compose \
+# Usage (on EC2; set the public address in the environment, typically .env.aws):
+#   ZT_PUBLIC_IP=<broker-ip> ZT_SOC_ORIGIN=<soc-origin> docker compose \
 #     -f deploy/docker-compose.yml \
 #     -f deploy/docker-compose.scale.yml \
 #     -f deploy/docker-compose.multimcp.yml \

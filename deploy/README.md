@@ -4,17 +4,17 @@ This directory builds the broker image (`Dockerfile.broker`), the SOC dashboard 
 
 ## Run the demo
 
-From the repository root:
-
-```sh
-sh scripts/demo.sh            # build, start, send the demo calls, verify the audit log; stack stays up
-sh scripts/demo.sh --down     # same, then stop the stack and delete its volumes
-```
-
-Or start the stack without the scripted calls:
+From the repository root, start the stack, then run the scripted scenario against it:
 
 ```sh
 docker compose -f deploy/docker-compose.yml up --build
+sh scripts/demo.sh --compose
+```
+
+`scripts/demo.sh` does not build the images. With `ZT_PUBLIC_IP` unset it talks to this Compose stack. Copy `deploy/demo.local.env.example` to `deploy/demo.local.env` and set `ZT_PUBLIC_IP` when the same script should target a remote broker (`--tailscale`). Stop and delete volumes with:
+
+```sh
+docker compose -f deploy/docker-compose.yml down -v
 ```
 
 ## Services
@@ -45,7 +45,7 @@ The three host ports are the only published ports, and each reads its variable f
 ZT_EDGE_PORT=18080 ZT_ADMIN_PORT=19090 ZT_SOC_PORT=18090 docker compose -f deploy/docker-compose.yml up -d
 ```
 
-`scripts/demo.sh` and `scripts/demo-theatre.sh` export the same three variables and build their URLs from them. `demo.sh` also checks the ports first and stops with the busy port and its variable named.
+`scripts/demo.sh --compose` calls the published gateway with the demo CA and client certificate. Set `ZT_EDGE_PORT`, `ZT_ADMIN_PORT`, and `ZT_SOC_PORT` in the environment of the `docker compose` command when the defaults are taken.
 
 The alternative was to attach the broker itself to a non-internal network; that gives the broker a route out. With the relay, the only container with a route out runs socat as an unprivileged user with a read-only filesystem and no capabilities. The broker dials only `ZT_UPSTREAM_URL` and `ZT_APPROVER_URL`. The ports are bound to 127.0.0.1, so they are not reachable from other machines.
 
@@ -54,10 +54,18 @@ The alternative was to attach the broker itself to a non-internal network; that 
 Mint a token with the test issuer (agents are defined in `policy/acme.yaml`: `finance`, `hr`, `cloud_ops`, `security_investigator`, `customer_support`):
 
 ```sh
-TOKEN=$(docker compose -f deploy/docker-compose.yml run --rm --no-deps -T --entrypoint acmesim-issuer issuer-init \
-  --mint --keys /shared/keys/issuer.json --agent finance --task-id manual-1)
+COMPOSE="docker compose -f deploy/docker-compose.yml"
+mkdir -p /tmp/arcus-demo-tls
+$COMPOSE run --rm --no-deps -T --entrypoint sh issuer-init -c 'cat /shared/public/ca.crt' > /tmp/arcus-demo-tls/ca.crt
+$COMPOSE run --rm --no-deps -T --entrypoint sh issuer-init -c 'cat /shared/issuer/pki/client.crt' > /tmp/arcus-demo-tls/client.crt
+$COMPOSE run --rm --no-deps -T --entrypoint sh issuer-init -c 'cat /shared/issuer/pki/client.key' > /tmp/arcus-demo-tls/client.key
+chmod 600 /tmp/arcus-demo-tls/client.key
+TOKEN=$($COMPOSE run --rm --no-deps -T --entrypoint acmesim-issuer issuer-init \
+  --mint --keys /shared/issuer/issuer.json --cert-thumbprint /shared/issuer/pki/client.crt \
+  --agent finance --task-id manual-1)
 
-curl -sS -X POST http://127.0.0.1:8080/mcp \
+curl -sS --cacert /tmp/arcus-demo-tls/ca.crt --cert /tmp/arcus-demo-tls/client.crt --key /tmp/arcus-demo-tls/client.key \
+  -X POST https://127.0.0.1:8080/mcp \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
   -H 'Mcp-Protocol-Version: 2026-07-28' \
@@ -76,19 +84,17 @@ The broker image includes `/usr/local/bin/zt-verify` and `/usr/local/bin/zt-poli
 ```sh
 docker compose -f deploy/docker-compose.yml exec broker /usr/local/bin/zt-verify check \
   --log /var/lib/zt/audit/audit.jsonl \
-  --pubkey /var/lib/zt/keys/audit.pub \
+  --pubkey /var/lib/zt/public/audit.pub \
   --checkpoints /var/lib/zt/audit/checkpoints \
-  --witness-pubkey /var/lib/zt/keys/witness.pub \
-  --anchor /var/lib/zt/witness/state/witness.state
+  --witness-pubkey /var/lib/zt/public/witness.pub \
+  --anchor /var/lib/zt/witness/anchor
 ```
 
 Without the last two flags it checks the local chain and checkpoints only, and a broker key that had been stolen could have rewritten history. With them, the witness state on the `zt_witness` volume contradicts any rewrite.
 
 ## Attack theatre
 
-`sh scripts/demo-pins.sh` shows a rug pull end to end: it changes one tool description on the running simulator, shows the tool leave `tools/list` and the call `BLOCK` with an `integrity.*` signal, then approves the new definition hash with a DSSE-signed policy bundle and shows the same call allowed again with no restart (TM-25). The stack loads a real signed bundle from the `zt_policy` volume with a trust anchor; the demo signing key lives in the key volume only because the stack is self-contained.
-
-`sh scripts/demo-theatre.sh` runs four scripted scenarios against the running stack (poisoned email to blocked exfiltration, tainted log to sanitised result, cross-agent impersonation to BLOCK, over-limit refund to a denied step-up) and then edits one line of a copy of the audit log to show `zt-verify` naming it. The four scenarios do not need the ML models; see the script header for the `ZT_DETECTORS` subset that runs them model-free.
+`sh scripts/demo.sh --compose` runs the scripted scenario (baseline calls, injection quarantine, pre-execution blocks, 4-eyes step-up) against this stack. Rug-pull re-approval is `TestSignedPinReapprovalWithoutRestart` (TM-25). The five tamper classes are `TestTamperSuiteD9`, and `scripts/demo.sh --local` or `--tailscale` also asks `zt-verify` to name a one-byte edit. The stack loads a real signed bundle from the `zt_policy` volume with a trust anchor; the demo signing key lives in the key volume only because the stack is self-contained.
 
 ## Stop
 

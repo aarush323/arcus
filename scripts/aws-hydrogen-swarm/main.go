@@ -45,10 +45,14 @@ func main() {
 	stagger := flag.Duration("stagger", 350*time.Millisecond, "stagger delay between spawning agents")
 	agentTimeout := flag.Duration("timeout", 150*time.Second, "per-agent timeout")
 	credsDir := flag.String("creds", defaultCreds, "directory with ca.crt, client.crt, client.key, and <role>.token")
-	brokerHost := flag.String("host", "100.86.112.16", "Arcus broker IP/host")
+	brokerHost := flag.String("host", "", "Arcus broker IP/host (required)")
 	brokerPort := flag.Int("port", 8080, "Arcus broker mTLS port")
 	flag.Parse()
 
+	if *brokerHost == "" {
+		fmt.Fprintf(os.Stderr, "aws-hydrogen-swarm: --host is required (no broker address is built in)\n")
+		os.Exit(2)
+	}
 	if err := run(*agyBin, *model, *agentsCount, *maxParallel, *stagger, *agentTimeout, *credsDir, *brokerHost, *brokerPort); err != nil {
 		fmt.Fprintf(os.Stderr, "aws-hydrogen-swarm: %v\n", err)
 		os.Exit(1)
@@ -67,7 +71,7 @@ func run(
 		return fmt.Errorf("agy CLI not found in PATH (%s): %w", agyBin, err)
 	}
 	if _, statErr := os.Stat(filepath.Join(credsDir, "ca.crt")); statErr != nil {
-		return fmt.Errorf("missing %s/ca.crt (run scripts/demo-aws-hydrogen.sh --refresh first): %w", credsDir, statErr)
+		return fmt.Errorf("missing %s/ca.crt (run sh scripts/demo.sh --tailscale once so it can sync demo credentials): %w", credsDir, statErr)
 	}
 
 	all := build20HydrogenAgents()

@@ -172,7 +172,7 @@ services:
       - acmesim_effects:/var/lib/acmesim
       - zt_sim_keys:/var/lib/acmesim-keys:ro
       - zt_public_keys:/var/lib/zt/public:ro
-      # Read-only in the container; host edits for demo-pins.sh still propagate on tools/list.
+      # Read-only in the container; a host edit of the mounted injection file still propagates on tools/list.
       - ./demo-inject.json:/opt/acmesim/demo-inject.json:ro
     networks:
       - zt_upstream

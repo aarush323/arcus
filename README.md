@@ -17,9 +17,13 @@
   <a href="techspec/THREAT_MODEL.md"><img src="https://img.shields.io/badge/Controls-143%20%2F%20145-16a34a?style=flat&amp;labelColor=3f3f46" alt="Controls: 143 / 145"></a>
   <a href="writeup/BRONZE_PROOF.md"><img src="https://img.shields.io/badge/Bronze%20Gate-PASS-16a34a?style=flat&amp;labelColor=3f3f46" alt="Bronze Gate: PASS"></a>
   <a href="writeup/EVAL_REPORT.pdf"><img src="https://img.shields.io/badge/Attack%20Success-0.0%25-16a34a?style=flat&amp;labelColor=3f3f46" alt="Attack Success: 0.0%"></a>
+  <a href="#team--licence"><img src="https://img.shields.io/badge/Zscaler%20ZeroTrust%20AI-Winner%20%C2%B7%20%E2%82%B93%20lakh-16a34a?style=flat&amp;labelColor=3f3f46" alt="Zscaler ZeroTrust AI winner, ₹3 lakh"></a>
 </p>
 
 **Secure enterprise AI agents without trusting the model to police itself.** Arcus is a single static Go + CGo ONNX gateway that sits inline between AI agents and Model Context Protocol (MCP) tool servers, inspecting every call in both directions through two independent gates — stopping indirect prompt injection, data exfiltration, privilege escalation, and tool supply-chain rug pulls in milliseconds on CPU-only infrastructure.
+
+> [!NOTE]
+> **Winner — Techfest IIT Bombay × Zscaler, ZeroTrust AI** (18 December 2026). Team `Dear_basketball` (PICT, Pune) won the finals and the ₹3 lakh prize with Arcus.
 
 > [!TIP]
 > **Quick links:** [Live Demo](#demo) · [How It Works](#how-it-works) · [Benchmarks](#benchmarks) · [Bonus Capabilities](#bonus-capabilities) · [Quickstart](#quickstart)
@@ -148,28 +152,32 @@ All evaluations run completely offline on CPU-only infrastructure (`linux/amd64`
 
 ## Quickstart
 
-Self-host the complete stack locally with Docker Compose.
+Run the full stack on your machine. You need Docker with Compose v2, `curl`, and free loopback ports `8080`, `8090`, and `9090`.
 
-**You need:** Docker with Compose v2 · `curl` · Free loopback ports `8080`, `8090`, and `9090`.
-
-### 1. Start Arcus and verify live enforcement
+### 1. Start the stack
 
 ```bash
-sh scripts/demo.sh
+docker compose -f deploy/docker-compose.yml up --build
 ```
 
-This builds the offline Go + ONNX broker, starts the simulated enterprise MCP tool server (26 tools), step-up approver, isolated `zt-witness` sidecar, and SOC console, runs 7 live enforcement calls across all verdicts, and verifies the signed audit chain.
+This builds the offline Go + ONNX broker, the simulated enterprise MCP server (26 tools), the step-up approver, the isolated `zt-witness` sidecar, and the SOC console. The first build downloads Go modules, ONNX Runtime, and the models pinned in `deploy/models.lock`. For an air-gapped build, place `classifier-bge-small-ft.tar.gz` in `deploy/cache/` (see `deploy/fetch-models.sh`).
+
+The edge relay publishes TLS on loopback only. Trust the demo CA from the issuer volume before a browser session (`deploy/README.md` shows the `curl` form).
+
+| Endpoint | URL | Purpose |
+|---|---|---|
+| **SOC Console** | `https://127.0.0.1:8090/console` | Live decisions, Sankey flow, trust posture, forensic drawers, chain status |
+| **MCP Gateway** | `https://127.0.0.1:8080/mcp` | Inline Zero-Trust MCP proxy (client certificate required) |
+| **Admin & Metrics** | `https://127.0.0.1:9090/metrics` · `/readyz` | Prometheus metrics and ML warmup readiness |
 
 <details>
 <summary>Custom ports, offline model cache, and cleanup</summary>
 
-Override host ports (`ZT_EDGE_PORT`, `ZT_ADMIN_PORT`, `ZT_SOC_PORT`) to run beside an existing stack:
+Override host ports to run beside an existing stack:
 
 ```bash
-ZT_EDGE_PORT=18080 ZT_ADMIN_PORT=19090 ZT_SOC_PORT=18090 sh scripts/demo.sh
+ZT_EDGE_PORT=18080 ZT_ADMIN_PORT=19090 ZT_SOC_PORT=18090 docker compose -f deploy/docker-compose.yml up --build
 ```
-
-The first build downloads Go modules, ONNX Runtime, and pinned models (`deploy/models.lock`). For air-gapped builds, place `classifier-bge-small-ft.tar.gz` in `deploy/cache/` (see `deploy/fetch-models.sh`).
 
 Stop and wipe volumes:
 
@@ -179,54 +187,37 @@ docker compose -f deploy/docker-compose.yml down -v
 
 </details>
 
-### 2. Open the SOC console
+### 2. Run the scripted scenario
 
-| Endpoint | URL | Purpose |
-|---|---|---|
-| **SOC Console** | `http://127.0.0.1:8090/console` | Live decisions, Sankey flow, trust posture, forensic drawers, chain status |
-| **MCP Gateway** | `http://127.0.0.1:8080/mcp` | Inline Zero-Trust MCP proxy endpoint |
-| **Admin & Metrics** | `http://127.0.0.1:9090/metrics` · `/readyz` | Prometheus metrics & ML warmup readiness probe |
+With the stack already up:
 
-### 3. Verify the tamper-evident audit chain offline
+```bash
+sh scripts/demo.sh --compose
+```
+
+`scripts/demo.sh` is the single scenario runner. With `ZT_PUBLIC_IP` unset it stays on the local stack. The scenario mints tokens for the five Acme roles, runs the baseline the script labels as 76 legitimate calls, quarantines an indirect prompt injection, blocks multi-vector pre-execution attacks, walks a 4-eyes Ed25519 step-up, and (on `--local` and `--tailscale`) checks the audit chain plus a one-byte tamper. Compose mode prints the console URL and leaves chain verification to the SOC audit view.
+
+<details>
+<summary>Remote demo and the checks that live in tests</summary>
+
+A remote run reads `deploy/demo.local.env` (copy [`deploy/demo.local.env.example`](deploy/demo.local.env.example); the filled file is gitignored). With `ZT_PUBLIC_IP` set, `sh scripts/demo.sh` targets that broker. `--tailscale` forces the remote path. `--hydrogen` adds the parallel Gemini 4 Hydrogen subagents and is remote-only. `--start` also needs `ZT_EC2_INSTANCE_ID`.
+
+Rug-pull re-approval and the five tamper classes are covered by the Go tests cited in [`techspec/THREAT_MODEL.md`](techspec/THREAT_MODEL.md) (`TestSignedPinReapprovalWithoutRestart`, `TestTamperSuiteD9`) and by `zt-verify` in the remote and `--local` demo paths. The older standalone `scripts/demo-theatre.sh`, `demo-pins.sh`, `demo-tamper.sh`, and `demo-finals.sh` names are not in this tree.
+
+</details>
+
+### 3. Verify the audit chain
 
 ```bash
 docker compose -f deploy/docker-compose.yml exec broker /usr/local/bin/zt-verify check \
   --log /var/lib/zt/audit/audit.jsonl \
-  --pubkey /var/lib/zt/keys/audit.pub \
+  --pubkey /var/lib/zt/public/audit.pub \
   --checkpoints /var/lib/zt/audit/checkpoints \
-  --witness-pubkey /var/lib/zt/keys/witness.pub \
-  --anchor /var/lib/zt/witness/state/witness.state
+  --witness-pubkey /var/lib/zt/public/witness.pub \
+  --anchor /var/lib/zt/witness/anchor
 ```
 
-<details>
-<summary>Additional interactive scenarios (Attack Theatre, Rug-Pull Pinning, Audit Tampering)</summary>
-
-```bash
-sh scripts/demo-finals.sh --aws --auto --hydrogen  # Full 5-act AWS demo + 20 live Gemini 4 Hydrogen LLM subagents
-sh scripts/demo-theatre.sh              # 4 attack scenarios + live audit-tamper detection
-sh scripts/demo-pins.sh                 # Supply-chain tool rug-pull blocked -> Ed25519 re-approved live, zero restart
-sh scripts/demo-tamper.sh <audit-dir>   # Modify, delete, insert, reorder, and truncate verification
-```
-
-**Observed verdicts in `demo.sh` (7 live calls):**
-
-| # | Call | Verdict |
-|---|---|---|
-| 1 | `finance` → `ledger_query` (in policy) | `ALLOW` (~20 ms after startup warmup) |
-| 2 | `finance` → `email_send` (external recipient) | `BLOCK` (`finance.arg.email_internal_to`) |
-| 3 | `customer_support` → `crm_refund_issue` ($750) | `STEP_UP_VALIDATION` → `BLOCK` (`approval_denied`) |
-| 4 | `customer_support` → `email_read` (hidden prompt injection) | `ALLOW_WITH_MONITORING` (`sanitize`) |
-| 5 | `finance` → unknown tool not in catalog | `BLOCK` (`default.deny.unknown_tool`) |
-| 6 | Token signed by attacker key | `HTTP 401` (`identity rejected`) |
-| 7 | Unsigned `alg: none` token | `HTTP 401` (`identity rejected`) |
-
-**Known demo nuances:**
-- In call 4, the flagged JSON field in `structuredContent` is replaced with `[QUARANTINED ...]`, while the full-text mirror in `content[0].text` can remain below the per-leaf withhold threshold (per-channel thresholds tracked as `TM-06` in `TODO.md`).
-- `email_send` declares `to` as a string; array inputs fall through to data-flow and detector scoring.
-- `demo-pins.sh` expects a fresh stack (`down -v`) so previously signed re-approval bundles do not pre-approve the mutated tool.
-- Redaction-only OTP/PIN rules (`otp`, `code`, `pin`, `totp`, `mfa`) mask 4–8 digit codes in audit previews and logs without raising false blocks (`Hit.RedactOnly`).
-
-</details>
+**Known demo nuance:** a flagged JSON field in `structuredContent` can be replaced with `[QUARANTINED ...]` while the full-text mirror in `content[0].text` stays below the per-leaf withhold threshold (per-channel thresholds are `TM-06` in [`TODO.md`](TODO.md)). Redaction-only OTP/PIN rules (`otp`, `code`, `pin`, `totp`, `mfa`) mask 4–8 digit codes in audit previews and logs (`Hit.RedactOnly`).
 
 <br>
 
@@ -303,13 +294,17 @@ Full reference: [`techspec/PROXY.md`](techspec/PROXY.md).
 
 | Path | Contents |
 |---|---|
-| `cmd/broker`, `cmd/zt-soc`, `cmd/zt-verify`, `cmd/zt-policy`, `cmd/zt-witness` | Core Go binaries: gateway, SOC console, offline verifier, policy CLI & advisor, witness sidecar |
-| `cmd/zt-bench`, `cmd/zt-train`, `cmd/zt-mlsmoke`, `cmd/acmesim*` | Benchmarking, detector fitting, ONNX smoke tests, and 26-tool AcmeSim enterprise simulator |
-| `internal/` | Modular packages: `gateway`, `identity`, `policy`, `detect`, `analysis`, `decide`, `session`, `audit`, `quarantine`, `approve`, `upstream`, `sandbox`, `telemetry` |
-| `policy/` | Acme Global & Sentinel policy bundles + 30 declarative tests |
-| `deploy/` | Distroless Dockerfiles, Compose stack, pinned `models.lock`, detector artefacts |
-| `techspec/` | Full component specs (`ARCHITECTURE`, `THREAT_MODEL`, `PROXY`, `POLICY`, `DETECT`, `DECISIONS`, `AUDIT`, `EVAL`, `SOC`) |
-| `writeup/` | LaTeX PDFs (`PROPOSAL`, `EVAL_REPORT`, `INDEX`), `BRONZE_PROOF.md`, `LEDGER.md`, and Draw.io / Python diagram sources |
+| `cmd/broker`, `cmd/zt-soc`, `cmd/zt-verify`, `cmd/zt-policy`, `cmd/zt-witness` | Gateway, SOC console, offline verifier, policy CLI, witness sidecar |
+| `cmd/zt-bench`, `cmd/zt-train`, `cmd/zt-mlsmoke`, `cmd/acmesim*` | Benchmarks, detector fitting, ONNX smoke tests, 26-tool AcmeSim |
+| `internal/` | `gateway`, `identity`, `policy`, `detect`, `analysis`, `decide`, `session`, `audit`, `quarantine`, `approve`, `upstream`, `sandbox`, `telemetry` |
+| `soc/` | SOC console server and web UI |
+| `policy/` | Acme and Sentinel bundles, plus declarative policy tests |
+| `deploy/` | Distroless Dockerfiles, Compose stack, pinned `models.lock` |
+| `scripts/demo.sh` | Scripted local or remote demo |
+| `bench/`, `train/` | Evaluation harness, published result summaries, training scripts |
+| `techspec/` | `ARCHITECTURE`, `THREAT_MODEL`, `PROXY`, `POLICY`, `DETECT`, `DECISIONS`, `AUDIT`, `EVAL`, `SOC` |
+| `writeup/` | Proposal, evaluation report, bronze proof, diagrams, demo pack |
+| `submission/` | Frozen competition package (video, PDFs, checksums) |
 | `skills/arcus-setup/` | Agent setup skill (`SKILL.md`) |
 
 </details>
@@ -318,7 +313,9 @@ Full reference: [`techspec/PROXY.md`](techspec/PROXY.md).
 
 ## Team & Licence
 
-Built by **Team `Dear_basketball`** (TY B.Tech, **PICT, Pune**) for **Techfest IIT Bombay × Zscaler — ZeroTrust AI**:
+**Team `Dear_basketball`** (PICT, Pune) — winners of **Techfest IIT Bombay × Zscaler, ZeroTrust AI** (18 December 2026, ₹3 lakh):
 **Aarush Oak** · **Prathamesh Kinagi** · **Aayush Kulkarni** · **Arnav Kulkarni**
+
+The Go module path is `github.com/aarush323/zscalerthon`. This GitHub repository is [`aarush323/arcus`](https://github.com/aarush323/arcus).
 
 Licensed under the **MIT License** — see [`LICENSE`](LICENSE) and [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).

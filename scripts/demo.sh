@@ -1,28 +1,38 @@
 #!/bin/sh
-# scripts/demo.sh — The ONE unified, stable live demo runner for Arcus over Tailscale.
+# scripts/demo.sh — Live demo runner for Arcus.
 #
-# Permanent VM address (Tailscale): 100.86.112.16 (arcus-vm / arcus-vm.tailef221f.ts.net)
-# Never changes across EC2 stop/start or Wi-Fi/hotspot changes.
+# Local (no operator file): start the stack, then run the scripted scenario.
+#   docker compose -f deploy/docker-compose.yml up --build
+#   sh scripts/demo.sh --compose
+# Remote: copy deploy/demo.local.env.example to deploy/demo.local.env (gitignored)
+# and set ZT_PUBLIC_IP. sh scripts/demo.sh then targets that broker.
 #
 # Usage:
-#   sh scripts/demo.sh                        # Full 5-act automated demo on Tailscale VM (100.86.112.16)
-#   sh scripts/demo.sh --reset-only           # Zero out SOC dashboard to 0 calls/blocks/approvals and exit
-#   sh scripts/demo.sh --reset                # Zero out SOC dashboard to 0, then run full 5-act demo
-#   sh scripts/demo.sh --interactive          # Pause at Act 4 to click Alice -> Alice(409) -> Bob live in SOC UI
-#   sh scripts/demo.sh --hydrogen             # Also spawn 20 parallel autonomous Gemini 4 Hydrogen LLM subagents
-#   sh scripts/demo.sh --start                # Auto-start EC2 VM if stopped, wait for Tailscale, then run demo
+#   sh scripts/demo.sh --compose              # Scripted scenario against local Compose
+#   sh scripts/demo.sh --local                # Native stack on 127.0.0.1:18080 / :8090
+#   sh scripts/demo.sh --tailscale            # Remote broker (requires ZT_PUBLIC_IP)
+#   sh scripts/demo.sh --reset-only           # Zero the remote SOC dashboard and exit
+#   sh scripts/demo.sh --reset                # Zero the remote SOC dashboard, then run
+#   sh scripts/demo.sh --interactive          # Pause at Act 4 for a live 4-eyes approval
+#   sh scripts/demo.sh --hydrogen             # Remote only: parallel Gemini 4 Hydrogen subagents
+#   sh scripts/demo.sh --start                # Remote only: start EC2, then run (needs ZT_EC2_INSTANCE_ID)
 #   sh scripts/demo.sh --pause                # Pause for Enter between acts
-#   sh scripts/demo.sh --compose              # Fallback: run against local Docker Compose stack
-#   sh scripts/demo.sh --local                # Fallback: run against local native stack (127.0.0.1:18080/:8090)
 #
 # Optional flags:
-#   --hydrogen-agents N         Number of Hydrogen subagents to spawn (1..20, default: 20)
+#   --hydrogen-agents N         Number of Hydrogen subagents (1..20, default: 20)
 #   --hydrogen-model MODEL      Hydrogen model ID (default: gemini-4-hydrogen-medium)
 set -eu
 
 cd "$(dirname "$0")/.."
 
-MODE="tailscale"
+if [ -f deploy/demo.local.env ]; then
+	set -a
+	# shellcheck disable=SC1091
+	. ./deploy/demo.local.env
+	set +a
+fi
+
+MODE=""
 APPROVE_MODE="auto"
 PAUSE_ACTS=0
 AUTO_START=0
@@ -32,11 +42,12 @@ RUN_HYDROGEN=0
 HYDROGEN_AGENTS="${ZT_HYDROGEN_AGENTS:-20}"
 HYDROGEN_MODEL="${ZT_HYDROGEN_MODEL:-gemini-4-hydrogen-medium}"
 
-# Permanent Tailscale VM settings (override via env only if ever needed)
-VM_IP="${ZT_PUBLIC_IP:-100.86.112.16}"
-SOC_ORIGIN="${ZT_SOC_ORIGIN:-http://100.86.112.16}"
-EC2_INSTANCE_ID="${ZT_EC2_INSTANCE_ID:-i-056565e2d23fc024a}"
-AWS_PROFILE_NAME="${ZT_AWS_PROFILE:-prathameshk421}"
+# Remote coordinates come from the environment or deploy/demo.local.env.
+# Nothing here is a default host, instance, or cloud profile.
+VM_IP="${ZT_PUBLIC_IP:-}"
+SOC_ORIGIN="${ZT_SOC_ORIGIN:-}"
+EC2_INSTANCE_ID="${ZT_EC2_INSTANCE_ID:-}"
+AWS_PROFILE_NAME="${ZT_AWS_PROFILE:-}"
 AWS_REGION_NAME="${ZT_AWS_REGION:-ap-southeast-2}"
 
 while [ $# -gt 0 ]; do
@@ -66,7 +77,7 @@ while [ $# -gt 0 ]; do
 		;;
 	--hydrogen-model=*) HYDROGEN_MODEL="${1#--hydrogen-model=}"; shift ;;
 	-h | --help)
-		sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+		sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
 		exit 0
 		;;
 	*)
@@ -75,11 +86,6 @@ while [ $# -gt 0 ]; do
 		;;
 	esac
 done
-
-if [ "$RUN_HYDROGEN" = 1 ] && [ "$MODE" != "tailscale" ]; then
-	echo "FAIL --hydrogen requires the Tailscale VM mode (default)" >&2
-	exit 2
-fi
 
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
 	B=$(printf '\033[1m') G=$(printf '\033[32m') R=$(printf '\033[31m') Y=$(printf '\033[33m') C=$(printf '\033[36m') D=$(printf '\033[2m') N=$(printf '\033[0m')
@@ -92,6 +98,24 @@ sub() { printf '%s   %s%s\n' "$D" "$*" "$N"; }
 ok() { printf '%sPASS%s %s\n' "$G" "$N" "$*"; }
 warn() { printf '%sWARN%s %s\n' "$Y" "$N" "$*"; }
 fail() { printf '%sFAIL%s %s\n' "$R" "$N" "$*"; exit 1; }
+
+if [ -z "$MODE" ]; then
+	if [ -n "$VM_IP" ]; then
+		MODE="tailscale"
+	else
+		MODE="compose"
+	fi
+fi
+
+if [ "$MODE" = "tailscale" ] && [ -z "$VM_IP" ]; then
+	fail "Remote demo needs ZT_PUBLIC_IP. Copy deploy/demo.local.env.example to deploy/demo.local.env, or run: sh scripts/demo.sh --compose"
+fi
+if [ -z "$SOC_ORIGIN" ] && [ -n "$VM_IP" ]; then
+	SOC_ORIGIN="http://$VM_IP"
+fi
+if [ "$RUN_HYDROGEN" = 1 ] && [ "$MODE" != "tailscale" ]; then
+	fail "--hydrogen requires the remote demo (sh scripts/demo.sh --tailscale, with ZT_PUBLIC_IP set)"
+fi
 
 PROTO="${ZT_DEMO_PROTOCOL_VERSION:-2026-07-28}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/arcus-demo.XXXXXX")
@@ -128,17 +152,22 @@ elif [ "$MODE" = "tailscale" ]; then
 
 	if ! ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new "ubuntu@$VM_IP" true 2>/dev/null; then
 		if [ "$AUTO_START" = 1 ]; then
-			say "Starting EC2 VM ($EC2_INSTANCE_ID) and waiting for Tailscale ($VM_IP)..."
-			aws ec2 start-instances --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION_NAME" --instance-ids "$EC2_INSTANCE_ID" >/dev/null
+			[ -n "$EC2_INSTANCE_ID" ] || fail "Set ZT_EC2_INSTANCE_ID in deploy/demo.local.env to use --start"
+			say "Starting EC2 VM ($EC2_INSTANCE_ID) and waiting for $VM_IP..."
+			if [ -n "$AWS_PROFILE_NAME" ]; then
+				aws ec2 start-instances --profile "$AWS_PROFILE_NAME" --region "$AWS_REGION_NAME" --instance-ids "$EC2_INSTANCE_ID" >/dev/null
+			else
+				aws ec2 start-instances --region "$AWS_REGION_NAME" --instance-ids "$EC2_INSTANCE_ID" >/dev/null
+			fi
 			i=0
 			until ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new "ubuntu@$VM_IP" true 2>/dev/null; do
 				i=$((i + 1))
-				[ "$i" -le 30 ] || fail "VM $VM_IP did not come up on Tailscale within 120s"
+				[ "$i" -le 30 ] || fail "VM $VM_IP did not accept SSH within 120s"
 				sleep 4
 			done
-			ok "VM online on Tailscale ($VM_IP)"
+			ok "VM online ($VM_IP)"
 		else
-			fail "Cannot reach $VM_IP over Tailscale. Make sure Tailscale is on and VM is running (or re-run with: sh scripts/demo.sh --start)"
+			fail "Cannot reach $VM_IP. Check ZT_PUBLIC_IP and the SSH key, or re-run with: sh scripts/demo.sh --start"
 		fi
 	fi
 
@@ -215,8 +244,9 @@ PY
 		[ "$_ready" = 1 ] || fail "Broker/SOC on $VM_IP did not become ready after reset"
 		ok "Dashboard zeroed (0 calls, 0 blocks, 0 quarantined, 0 approvals)"
 		if [ "$RESET_ONLY" = 1 ]; then
-			printf '   SOC Console (Dark):  %s/console?theme=dark\n' "${ZT_PUBLIC_URL:-https://arcus-vm.tailef221f.ts.net}"
-			printf '   SOC Console (Light): %s/console\n' "${ZT_PUBLIC_URL:-https://arcus-vm.tailef221f.ts.net}"
+			_pub="${ZT_PUBLIC_URL:-$SOC_ORIGIN}"
+			printf '   SOC Console (Dark):  %s/console?theme=dark\n' "$_pub"
+			printf '   SOC Console (Light): %s/console\n' "$_pub"
 			exit 0
 		fi
 	else
@@ -295,8 +325,8 @@ else
 fi
 
 BROWSER_URL=$SOC_URL
-if [ "$MODE" = compose ]; then BROWSER_URL="http://127.0.0.1:${ZT_BROWSER_PORT:-8092}"; fi
-if [ "$MODE" = tailscale ]; then BROWSER_URL="${ZT_PUBLIC_URL:-https://arcus-vm.tailef221f.ts.net}"; fi
+if [ "$MODE" = compose ] && [ -n "${ZT_BROWSER_PORT:-}" ]; then BROWSER_URL="http://127.0.0.1:${ZT_BROWSER_PORT}"; fi
+if [ "$MODE" = tailscale ] && [ -n "${ZT_PUBLIC_URL:-}" ]; then BROWSER_URL="$ZT_PUBLIC_URL"; fi
 
 mkdir -p "$WORK/resp"
 ID=0
@@ -684,7 +714,11 @@ if rules:
         print(f"     {n:>3}x  {r}")
 PY
 
-say "Demo ready (Public HTTPS via Tailscale Funnel: $BROWSER_URL | Private VM: $VM_IP)"
+if [ "$MODE" = "tailscale" ]; then
+	say "Demo ready ($BROWSER_URL, broker $VM_IP)"
+else
+	say "Demo ready ($BROWSER_URL)"
+fi
 printf '   SOC Console (Light): %s/console\n' "$BROWSER_URL"
 printf '   SOC Console (Dark):  %s/console?theme=dark\n' "$BROWSER_URL"
 if [ "$MODE" = "tailscale" ]; then

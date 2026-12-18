@@ -69,7 +69,7 @@ services:
 
   # One-shot offline signer for the multi-MCP policy bundle. issuer-init signs the baseline acme.yaml on a fresh
   # volume; this replaces it with the server-scoped pinned bundle, while preserving an already-active multi-MCP
-  # bundle (so a later version approved by demo-pins.sh is not rolled back on restart).
+  # bundle (so a later signed re-approval is not rolled back on restart).
   policy-init:
     image: arcus-sim:local
     pull_policy: never

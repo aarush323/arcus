@@ -20,11 +20,13 @@ You put the user's MCP agents behind Arcus with the real binaries in this reposi
 ## Step 1: run the demo first
 
 ```bash
-sh scripts/demo.sh        # broker, AcmeSim tools, approver and console on an internal network
+docker compose -f deploy/docker-compose.yml up --build
+sh scripts/demo.sh --compose
 ```
 
-The script prints one verdict per call (ALLOW, MONITOR, STEP-UP, BLOCK, forged token refused), runs `zt-verify` on the
-audit log, and prints the console URL (http://127.0.0.1:8090). `sh scripts/demo.sh --down` removes everything.
+Compose publishes TLS on `127.0.0.1:8080` (gateway), `:8090` (console), and `:9090` (admin). The script drives the
+scenario and prints the console URL. `docker compose -f deploy/docker-compose.yml down -v` removes the stack and its
+volumes. A remote demo needs `ZT_PUBLIC_IP` in `deploy/demo.local.env` (see `deploy/demo.local.env.example`).
 
 ## Step 2: put real agents behind it
 

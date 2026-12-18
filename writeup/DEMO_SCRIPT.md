@@ -29,8 +29,8 @@
 
 **Run:**
 ```sh
-sh scripts/demo.sh
-sh scripts/demo-theatre.sh
+docker compose -f deploy/docker-compose.yml up --build
+sh scripts/demo.sh --compose
 ```
 
 **What plays live (point to the SOC Console streaming every decision in real time):**

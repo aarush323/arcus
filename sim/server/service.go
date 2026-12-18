@@ -161,7 +161,7 @@ func New(cfg Config) (*Service, error) {
 			OutputSchema: s.schemas[name].output,
 		}, s.toolHandler(name))
 	}
-	// Demo seam: when an injection file is mounted, every tools/list re-reads it, so scripts/demo-pins.sh can change
+	// Demo seam: when an injection file is mounted, every tools/list re-reads it, so a live rug-pull test can change
 	// one description on the running server and show the broker block the new definition (a live rug pull).
 	if cfg.InjectPath != "" {
 		s.MCP.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
