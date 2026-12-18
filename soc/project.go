@@ -228,16 +228,17 @@ type PolicyStatus struct {
 
 // PolicyReloadItem is one entry in the reload history.
 type PolicyReloadItem struct {
-	Seq             int64  `json:"seq"`
-	TS              string `json:"ts"`
-	OldVersion      int64  `json:"old_version"`
-	NewVersion      int64  `json:"new_version"`
-	OldDigest       string `json:"old_digest"`
-	NewDigest       string `json:"new_digest"`
-	Trigger         string `json:"trigger"`
-	DurationUS      int64  `json:"duration_us"`
-	PrivilegeChange string `json:"privilege_change"`
-	Error           string `json:"error"`
+	Seq             int64    `json:"seq"`
+	TS              string   `json:"ts"`
+	OldVersion      int64    `json:"old_version"`
+	NewVersion      int64    `json:"new_version"`
+	OldDigest       string   `json:"old_digest"`
+	NewDigest       string   `json:"new_digest"`
+	Trigger         string   `json:"trigger"`
+	DurationUS      int64    `json:"duration_us"`
+	PrivilegeChange string   `json:"privilege_change"`
+	PrivilegeDiff   []string `json:"privilege_diff,omitempty"`
+	Error           string   `json:"error"`
 }
 
 // IntegrityStatus is the result of the same verifier zt-verify uses.

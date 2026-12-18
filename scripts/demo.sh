@@ -177,15 +177,25 @@ PY
 	SOC_CURL_TLS=""
 
 	if [ "$RESET_STATE" = 1 ]; then
-		say "Resetting arcus-vm telemetry to 0 (audit, checkpoints, witness anchor, quarantine, approvals)"
+		say "Resetting arcus-vm telemetry to 0 (audit, checkpoints, witness anchor, quarantine, approvals, baseline v3 policy)"
 		vm_run 'set -eu
 			docker stop deploy-broker-1 deploy-soc-1 deploy-zt-witness-1 >/dev/null
 			docker run --rm --entrypoint /bin/sh \
 				-v deploy_zt_audit:/audit \
 				-v deploy_zt_witness:/wit \
 				-v deploy_zt_quarantine:/quar \
+				-v deploy_zt_policy:/policy \
+				-v deploy_zt_issuer_keys:/issuer:ro \
+				-v "$HOME/arcus/policy/acme.multimcp.yaml:/baseline/acme.multimcp.yaml:ro" \
 				arcus-sim:local -ec "
 				rm -f /audit/audit.jsonl /audit/audit.jsonl.* /audit/checkpoints/* /wit/anchor/* /wit/state/* /quar/* 2>/dev/null || true
+				if [ -f /baseline/acme.multimcp.yaml ] && [ -f /issuer/policy.key ]; then
+					zt-policy sign --key /issuer/policy.key --key-id demo-policy-k1 --in /baseline/acme.multimcp.yaml --out /policy/acme.yaml.tmp
+					mv /policy/acme.yaml.tmp /policy/acme.yaml
+					chown 65532:65532 /policy /policy/acme.yaml
+					chmod 755 /policy
+					chmod 644 /policy/acme.yaml
+				fi
 			"
 			docker start deploy-zt-witness-1 >/dev/null
 			sleep 1

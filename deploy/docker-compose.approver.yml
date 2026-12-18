@@ -1,12 +1,14 @@
-# Interactive 4-Eyes SOC Approver & Policy Catalog Override
+# Interactive 4-Eyes SOC Approver, Policy Catalog & Live DSSE Policy-as-Code Studio Override
 # Stacks cleanly on top of deploy/docker-compose.yml (and optional scale/multimcp/aws overrides):
 #
 #   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml up -d
 #
-# Preserves all Zero-Trust invariants (ZT_STRICT_MODE=true, mTLS everywhere, Ed25519 signed receipts):
+# Preserves all Zero-Trust invariants (ZT_STRICT_MODE=true, mTLS everywhere, Ed25519 signed receipts & DSSE bundles):
 # - Routes broker step-up callbacks over mTLS to https://soc:8090/api/approve (soc verifies broker CN via ca.crt).
-# - Enables zt-soc --enable-approver with approver-sign.key and read-only --policy /var/lib/zt/policy/acme.yaml.
-# - Default deploy/docker-compose.yml stays deterministic (deny-all approver) for CI smoke and automated demo.sh.
+# - Enables zt-soc --enable-approver with approver-sign.key and --enable-policy-editor with policy.key (`demo-policy-k1`),
+#   allowing live DSSE Policy-as-Code Studio validation/signing/hot-reload via /var/lib/zt/policy/acme.yaml.
+# - Broker keeps its policy volume strictly read-only (`:ro`) and verifies Ed25519 DSSE signatures against `policy.pub`.
+# - Default deploy/docker-compose.yml stays deterministic (deny-all approver, read-only SOC) for CI smoke and automated demo.sh.
 
 services:
   broker:
@@ -28,10 +30,24 @@ services:
     command:
       - |
         umask 077
-        cp /source/approver-sign.key /signing/
+        cp /source/approver-sign.key /signing/approver-sign.key
         chown 65532:65532 /signing/approver-sign.key
+        chmod 600 /signing/approver-sign.key
+        if [ -f /issuer/policy.key ]; then
+          cp /issuer/policy.key /signing/policy.key
+          chown 65532:65532 /signing/policy.key
+          chmod 600 /signing/policy.key
+        fi
+        chown 65532:65532 /policy
+        chmod 755 /policy
+        if [ -f /policy/acme.yaml ]; then
+          chown 65532:65532 /policy/acme.yaml
+          chmod 644 /policy/acme.yaml
+        fi
     volumes:
       - zt_approver_keys:/source:ro
+      - zt_issuer_keys:/issuer:ro
+      - zt_policy:/policy
       - soc_signing:/signing
 
   soc:
@@ -76,8 +92,15 @@ services:
       - /var/lib/approver-keys/approver-sign.key
       - --approver-key-id
       - demo-approver-k1
+      - --enable-policy-editor
+      - --policy-sign-key
+      - /var/lib/approver-keys/policy.key
+      - --policy-key-id
+      - demo-policy-k1
+      - --policy-pubkey
+      - /var/lib/zt/public/policy.pub
     volumes:
-      - zt_policy:/var/lib/zt/policy:ro
+      - zt_policy:/var/lib/zt/policy:rw
       - soc_signing:/var/lib/approver-keys:ro
 
 volumes:

@@ -201,7 +201,7 @@ func (s *store) summary(integrity IntegrityStatus, latency LatencyStatus) Summar
 			trustByAgent[agent] = append(trustByAgent[agent], point)
 		}
 
-		if r.Policy.BundleVersion > sum.Policy.Version {
+		if (r.PolicyReload == nil || r.PolicyReload.Error == "") && r.Policy.BundleVersion > sum.Policy.Version {
 			sum.Policy.Version = r.Policy.BundleVersion
 			sum.Policy.Digest = r.Policy.BundleDigest
 		}
@@ -216,6 +216,7 @@ func (s *store) summary(integrity IntegrityStatus, latency LatencyStatus) Summar
 				Trigger:         r.PolicyReload.Trigger,
 				DurationUS:      r.PolicyReload.DurationUS,
 				PrivilegeChange: r.PolicyReload.PrivilegeChange,
+				PrivilegeDiff:   nonNilStrings(r.PolicyReload.PrivilegeDiff),
 				Error:           r.PolicyReload.Error,
 			}
 			reloads = append(reloads, item)

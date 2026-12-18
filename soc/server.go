@@ -97,6 +97,12 @@ type Options struct {
 	// Policy catalog (optional read-only path to active YAML or DSSE bundle for Agents & Tools registry).
 	PolicyPath string
 
+	// Policy studio (optional live policy-as-code editor & DSSE signer).
+	EnablePolicyEditor bool
+	PolicySignKeyPath  string
+	PolicyKeyID        string
+	PolicyPubkeyPath   string
+
 	// Approver console (step-up approvals with optional four-eyes and signed receipts).
 	EnableApprover       bool
 	ApproverSignKeyPath  string
@@ -111,6 +117,7 @@ type Server struct {
 	integrity *integrityChecker
 	metrics   *metricsFetcher
 	approvals *approvalManager
+	policyEd  *policyEditor
 	catalog   *catalogCache
 	opts      Options
 	log       *slog.Logger
@@ -148,6 +155,10 @@ func New(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	policyEd, err := newPolicyEditor(opts)
+	if err != nil {
+		return nil, err
+	}
 	log := opts.Logger
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -161,6 +172,7 @@ func New(opts Options) (*Server, error) {
 		integrity: newIntegrityChecker(opts.AuditPath, opts.PubkeyPath, opts.CheckpointDir, opts.WitnessPubkeyPath, opts.AnchorDir),
 		metrics:   metrics,
 		approvals: approvals,
+		policyEd:  policyEd,
 		catalog:   newCatalogCache(opts.PolicyPath, feTools),
 		opts:      opts,
 		log:       log,
@@ -198,13 +210,17 @@ func (s *Server) Start(ctx context.Context) {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	app := http.NewServeMux()
-	app.HandleFunc("/", s.handlePage)
+	app.HandleFunc("/{$}", s.handlePage)
 	app.HandleFunc("/console", s.handlePage)
 	app.HandleFunc("/events", s.handleEvents)
 	app.HandleFunc("/api/auth-check", s.handleAuthCheck)
 	app.HandleFunc("/api/summary", s.handleSummary)
 	app.HandleFunc("/api/record/", s.handleRecord)
 	app.HandleFunc("/api/catalog", s.handleCatalog)
+	app.HandleFunc("GET /api/policy/current", s.handlePolicyCurrent)
+	app.HandleFunc("POST /api/policy/validate", s.handlePolicyValidate)
+	app.HandleFunc("POST /api/policy/apply", s.handlePolicyApply)
+	app.HandleFunc("POST /api/policy/revert", s.handlePolicyRevert)
 	app.HandleFunc("/api/grafana-dashboard", s.handleGrafanaDashboard)
 	app.HandleFunc("POST /api/approve", s.handleApprove)
 	app.HandleFunc("GET /api/approvals/pending", s.handleApprovalsPending)

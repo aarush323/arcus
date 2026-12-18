@@ -531,6 +531,29 @@ tr.fresh { animation: fresh 1.8s var(--ease); }
 .banner.warn { background: var(--stepup-bg); color: var(--stepup); border: 1px solid var(--stepup-bd); }
 .banner.err { background: var(--block-bg); color: var(--block); border: 1px solid var(--block-bd); }
 .opin { height: 30px; width: 124px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line2); background: var(--s1); color: var(--fg); font: 600 12px/1 var(--mono); }
+.btn:disabled { opacity: .45; cursor: not-allowed; pointer-events: none; }
+.pe-ed {
+  width: 100%; min-height: 330px; padding: 12px 14px; border-radius: 8px;
+  border: 1px solid var(--line2); background: var(--code-bg); color: var(--code-fg);
+  font: 500 11.5px/1.55 var(--mono); resize: vertical; tab-size: 2; box-sizing: border-box;
+}
+.pe-bar, .pe-presets { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pe-diff {
+  margin: 0; padding: 10px 12px; border-radius: 8px;
+  background: var(--code-bg); color: var(--code-fg); border: 1px solid var(--line);
+  font: 500 11.5px/1.55 var(--mono); max-height: 220px; overflow: auto;
+}
+.pe-diff div { white-space: pre-wrap; word-break: break-word; }
+.pe-add { color: var(--allow); background: var(--allow-bg); padding: 0 4px; border-radius: 3px; }
+.pe-del { color: var(--block); background: var(--block-bg); padding: 0 4px; border-radius: 3px; }
+.pe-hunk { color: var(--fg3); margin-top: 4px; }
+.pe-err {
+  color: var(--block); background: var(--block-bg); border: 1px solid var(--block-bd);
+  padding: 6px 9px; border-radius: 6px; font: 500 11.5px/1.45 var(--mono);
+  white-space: pre-wrap; word-break: break-word;
+}
+.pol-hist { cursor: pointer; transition: border-color .12s, background-color .12s; }
+.pol-hist:hover { border-color: var(--line2); background: var(--s3); }
 
 /* Sub-panes (Admin + Metrics) */
 .subpane { display: none; }
@@ -1028,7 +1051,7 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
                     <tbody>
                       <tr><td class="mono">broker</td><td class="mono wrap-td">audit.key · broker.key</td><td class="mono wrap-td">ca · jwks · policy.pub</td></tr>
                       <tr><td class="mono">zt-witness</td><td class="mono wrap-td">witness.key (isolated)</td><td class="mono wrap-td">audit.pub · anchor/</td></tr>
-                      <tr><td class="mono">soc</td><td class="mono wrap-td">soc.key · approver.key</td><td class="mono wrap-td">audit.pub · witness.pub</td></tr>
+                      <tr><td class="mono">soc</td><td class="mono wrap-td">soc.key · approver.key · policy.key (opt-in)</td><td class="mono wrap-td">audit.pub · witness.pub</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -1046,17 +1069,53 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
             <div class="stat-cell"><span class="k">Container Isolation</span><span class="v" style="font-size:17px">Distroless RO</span><span class="t">cap_drop: ALL</span><span class="src">network_mode: none witness</span></div>
           </div>
           <div class="grid stretch">
-            <div class="panel c5">
+            <div class="panel c4">
               <div class="ph"><h2>Active policy bundle</h2><span class="sub" id="polSub">—</span></div>
               <div class="pb" id="policy"></div>
             </div>
-            <div class="panel c7">
+            <div class="panel c8">
+              <div class="ph"><h2>Live Policy-as-Code Studio</h2><span class="dec info" id="peModeBadge">loading…</span><span class="pill" id="peVerPill">—</span></div>
+              <div class="pb" style="display:grid;gap:10px;align-content:start">
+                <div class="banner" id="peBanner" role="status" style="margin-bottom:0"></div>
+                <div class="pe-presets" id="pePresets">
+                  <span class="cap">Live mutations:</span>
+                  <button type="button" class="btn" id="pePresetRefund">Refund cap $2,000 → $250</button>
+                  <button type="button" class="btn" id="pePresetPayment">Payment cap $10k → $1k</button>
+                  <button type="button" class="btn" id="pePresetStepUp">Payment step-up $1k → $100</button>
+                  <button type="button" class="btn" id="pePresetCrm">CRM batch cap 10 → 3</button>
+                  <button type="button" class="btn" id="pePresetInvalid">Test L01–L10 fail-closed</button>
+                  <button type="button" class="btn" id="peBtnReset">Reload live YAML</button>
+                </div>
+                <div class="pe-bar">
+                  <input class="search" id="peFind" type="search" placeholder="Find rule, tool, or agent (e.g. support.arg.refund_hard_cap)…" style="min-width:220px;flex:1" aria-label="Search policy YAML">
+                  <button type="button" class="btn" id="peBtnFind">Find</button>
+                  <label class="cap" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="peAutoBump" checked> Auto-bump bundle_version</label>
+                  <span class="cap mono" id="peMeta">—</span>
+                </div>
+                <textarea class="pe-ed" id="peYaml" spellcheck="false" aria-label="Policy YAML editor"></textarea>
+                <div class="pe-bar">
+                  <button type="button" class="btn" id="peBtnValidate">Validate &amp; Diff</button>
+                  <button type="button" class="btn primary" id="peBtnApply">Sign &amp; Hot-Reload (DSSE)</button>
+                  <button type="button" class="btn" id="peBtnRevert" disabled>Revert Previous</button>
+                  <span class="cap mono" id="peKeyInfo" style="margin-left:auto">Ed25519 DSSE · zero restart</span>
+                </div>
+                <div class="box" id="peDiffBox" hidden></div>
+              </div>
+            </div>
+          </div>
+          <div class="grid" style="margin-top:14px">
+            <div class="panel c5">
               <div class="ph"><h2>Zero-restart DSSE policy workflow</h2><span class="sub">atomic pointer swap · 0 mixed decisions</span></div>
-              <div class="pb" style="display:grid;gap:12px;align-content:start">
+              <div class="pb">
                 <pre class="term"><span class="p">$</span> zt-policy lint policy/acme.yaml
 <span class="p">$</span> zt-policy test policy/acme.yaml policy/tests/acme_policy_test.yaml
 <span class="p">$</span> zt-policy diff live.yaml new.yaml        <span class="c"># privilege narrowed or widened</span>
 <span class="p">$</span> zt-policy sign --key ops.key --key-id ops --in new.yaml --out bundle.dsse</pre>
+              </div>
+            </div>
+            <div class="panel c7">
+              <div class="ph"><h2>Policy enforcement &amp; reload controls</h2><span class="sub">live enforcement guarantees</span></div>
+              <div class="pb">
                 <div class="scroll" style="border:1px solid var(--line);border-radius:8px">
                   <table>
                     <thead><tr><th>Control</th><th>Mode</th><th>Behavior</th></tr></thead>
@@ -1516,6 +1575,7 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
   function setAdminTab(t) {
     Array.prototype.forEach.call($("adminSeg").querySelectorAll("button"), function (b) { b.classList.toggle("on", b.getAttribute("data-at") === t); });
     ["appr", "cat", "pki", "pol"].forEach(function (k) { $("ad-" + k).classList.toggle("on", k === t); });
+    if (t === "pol") loadPolicyEditor(true);
   }
   if ($("btnApprJump")) $("btnApprJump").addEventListener("click", function () { location.hash = "#admin"; setAdminTab("appr"); });
   Array.prototype.forEach.call($("adminSeg").querySelectorAll("button"), function (b) { b.addEventListener("click", function () { setAdminTab(b.getAttribute("data-at")); }); });
@@ -2077,19 +2137,405 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
   }
 
   /* ---------- Policy & Live Split Latency ---------- */
+  var peCurrent = null, pendingReloadVersion = 0, pendingReloadAfterSeq = 0, peFindOffset = 0, peBannerTimer = null;
+
+  function showPeBanner(cls, msg, persist) {
+    var b = $("peBanner");
+    if (!b) return;
+    if (peBannerTimer) { clearTimeout(peBannerTimer); peBannerTimer = null; }
+    if (!msg) { b.className = "banner"; b.textContent = ""; return; }
+    b.className = "banner on " + cls;
+    b.textContent = msg;
+    if (!persist && cls !== "err") {
+      peBannerTimer = setTimeout(function () {
+        if (b.textContent === msg) b.className = "banner";
+      }, 9000);
+    }
+  }
+
+  function updatePeMeta() {
+    var ed = $("peYaml"), m = $("peMeta");
+    if (!ed || !m) return;
+    var txt = ed.value || "";
+    var lines = txt ? txt.split("\n").length : 0;
+    if (!peCurrent || !peCurrent.loaded) {
+      m.textContent = lines + " lines · not loaded";
+      return;
+    }
+    var dirty = txt !== (peCurrent.yaml || "");
+    m.textContent = lines + " lines · " + (dirty ? "modified (unsaved)" : ("live " + short(peCurrent.digest)));
+  }
+
+  function jumpToPolicyText(needle) {
+    var ed = $("peYaml");
+    if (!ed) return false;
+    var q = String(needle || "").trim();
+    if (!q) return false;
+    var val = ed.value || "";
+    var low = val.toLowerCase(), ql = q.toLowerCase();
+    var start = Math.max(0, Math.min(peFindOffset, val.length));
+    var idx = low.indexOf(ql, start);
+    if (idx < 0 && start > 0) idx = low.indexOf(ql, 0);
+    if (idx < 0) {
+      showPeBanner("warn", "Pattern not found in editor: " + q);
+      return false;
+    }
+    peFindOffset = idx + ql.length;
+    ed.focus();
+    ed.setSelectionRange(idx, idx + q.length);
+    var totalLines = Math.max(1, val.split("\n").length);
+    var lineIdx = val.slice(0, idx).split("\n").length - 1;
+    ed.scrollTop = Math.max(0, (lineIdx / totalLines) * ed.scrollHeight - ed.clientHeight * 0.45);
+    return true;
+  }
+
+  function renderPeDiff(res) {
+    var box = $("peDiffBox");
+    if (!box || !res) return;
+    clear(box);
+    box.hidden = false;
+
+    var ok = !!(res.valid || res.applied);
+    var errs = Array.isArray(res.errors) ? res.errors.slice() : [];
+    if (!errs.length && res.error) errs.push(res.error);
+
+    var hd = el("div");
+    hd.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:8px";
+    hd.appendChild(el("span", "dec " + (ok ? "allow" : "block"), ok ? "L01–L10 PASS" : "VALIDATION FAILED"));
+    if (res.applied) hd.appendChild(el("span", "dec allow", "DSSE applied"));
+    if (res.privilege_change) {
+      var pc = res.privilege_change;
+      var pcCls = pc === "narrowed" ? "allow" : (pc === "expanded" ? "monitor" : "info");
+      hd.appendChild(el("span", "dec " + pcCls, pc));
+    }
+    if (res.old_version || res.new_version) {
+      hd.appendChild(el("span", "mono", "v" + (res.old_version || 0) + " → v" + (res.new_version || 0)));
+    }
+    if (res.diff_added !== undefined || res.diff_removed !== undefined) {
+      hd.appendChild(el("span", "pill", "+" + (res.diff_added || 0) + " / -" + (res.diff_removed || 0) + " lines"));
+    }
+    if (res.old_digest || res.new_digest) {
+      hd.appendChild(el("span", "cap mono", short(res.old_digest) + " → " + short(res.new_digest)));
+    }
+    box.appendChild(hd);
+
+    if (res.stale_version) {
+      box.appendChild(el("div", "cap", "Version note: bundle_version is not strictly newer than live bundle (auto-bump enabled on apply)."));
+    }
+
+    if ((res.privilege_diff || []).length) {
+      var pd = el("div");
+      pd.style.cssText = "display:grid;gap:3px";
+      pd.appendChild(el("div", "cap", "Privilege diff:"));
+      res.privilege_diff.forEach(function (item) { pd.appendChild(el("div", "mono", "• " + item)); });
+      box.appendChild(pd);
+    }
+
+    if (errs.length) {
+      var eb = el("div");
+      eb.style.cssText = "display:grid;gap:4px";
+      errs.forEach(function (err) { eb.appendChild(el("div", "pe-err", err)); });
+      box.appendChild(eb);
+    }
+
+    var lines = Array.isArray(res.diff_preview)
+      ? res.diff_preview
+      : (typeof res.diff_preview === "string" && res.diff_preview ? res.diff_preview.split("\n") : []);
+    if (lines.length) {
+      var diffEl = el("div", "pe-diff");
+      lines.forEach(function (ln) {
+        var cls = "";
+        if (ln.indexOf("@@") === 0 || ln.indexOf("+++") === 0 || ln.indexOf("---") === 0) cls = "pe-hunk";
+        else if (ln.charAt(0) === "+") cls = "pe-add";
+        else if (ln.charAt(0) === "-") cls = "pe-del";
+        diffEl.appendChild(el("div", cls, ln));
+      });
+      box.appendChild(diffEl);
+    } else if (ok && !errs.length) {
+      box.appendChild(el("div", "cap", "No YAML line differences vs. live bundle."));
+    }
+  }
+
+  function loadPolicyEditor(quiet) {
+    var ed = $("peYaml");
+    if (!ed) return;
+    fetch("/api/policy/current", { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (c) {
+        if (!c) {
+          if (!quiet) showPeBanner("err", "Failed to load current policy bundle.");
+          return;
+        }
+        var prev = peCurrent;
+        peCurrent = c;
+        var versionChanged = !prev || prev.loaded !== c.loaded || prev.bundle_version !== c.bundle_version || prev.digest !== c.digest;
+        var dirty = !!(prev && prev.loaded && ed.value !== (prev.yaml || ""));
+        var focused = document.activeElement === ed;
+        if (!quiet || !prev || versionChanged || (!focused && !dirty)) {
+          ed.value = c.yaml || "";
+          peFindOffset = 0;
+        }
+        updatePeMeta();
+        if (!c.loaded) {
+          $("peModeBadge").textContent = "Not loaded";
+          $("peModeBadge").className = "dec info";
+          $("peVerPill").textContent = "—";
+          $("peBtnApply").disabled = true;
+          $("peBtnRevert").disabled = true;
+          $("peBtnRevert").title = "";
+          $("peKeyInfo").textContent = c.detail || "Pass --policy <path> to zt-soc";
+          if (!quiet && c.detail) showPeBanner("warn", c.detail);
+        } else {
+          $("peModeBadge").textContent = c.editable ? "DSSE signing live" : "Read-only";
+          $("peModeBadge").className = "dec " + (c.editable ? "allow" : "info");
+          $("peVerPill").textContent = "v" + (c.bundle_version || 1) + " · " + (c.verified ? "DSSE verified" : (c.signed ? "signed" : "unsigned"));
+          $("peBtnApply").disabled = !c.editable;
+          $("peBtnRevert").disabled = !c.editable || !c.can_revert;
+          $("peBtnRevert").title = (c.can_revert && c.previous_version) ? ("Revert to v" + c.previous_version) : "";
+          var keyLabel = c.key_id || c.signer_key_id;
+          $("peKeyInfo").textContent = (keyLabel ? (keyLabel + " · ") : "") + "Ed25519 DSSE · zero restart" + (!c.editable && c.detail ? (" (" + c.detail + ")") : "");
+          if (!quiet) showPeBanner("ok", "Reloaded live policy YAML (v" + (c.bundle_version || 1) + ").");
+        }
+        if (last && (!prev || prev.loaded !== c.loaded || prev.verified !== c.verified || prev.signed !== c.signed || prev.signer_key_id !== c.signer_key_id)) {
+          renderPolicyAndLatency(last);
+        }
+      })
+      .catch(function () {
+        if (!quiet) showPeBanner("err", "Failed to contact /api/policy/current.");
+      });
+  }
+
+  function validatePolicy() {
+    var ed = $("peYaml"), btn = $("peBtnValidate");
+    if (!ed || !ed.value.trim()) { showPeBanner("warn", "Editor is empty — load or paste policy YAML first."); return; }
+    if (btn) btn.disabled = true;
+    fetch("/api/policy/validate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ yaml: ed.value, auto_bump_version: $("peAutoBump").checked })
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (body) { return { ok: r.ok, status: r.status, body: body }; });
+    }).then(function (res) {
+      if (btn) btn.disabled = false;
+      var b = res.body || {};
+      if (!res.ok && !(b.errors && b.errors.length) && !b.error) {
+        showPeBanner("err", "Validation request failed (HTTP " + res.status + ").", true);
+        return;
+      }
+      renderPeDiff(b);
+      if (b.valid) {
+        showPeBanner("ok", "L01–L10 validation passed · v" + (b.old_version || 0) + " → v" + (b.new_version || 0) + " (" + (b.privilege_change || "unchanged") + " · +" + (b.diff_added || 0) + "/-" + (b.diff_removed || 0) + " lines)");
+      } else {
+        var firstErr = (b.errors && b.errors.length) ? b.errors[0] : (b.error || "policy failed validation");
+        showPeBanner("err", "Fail-closed validation rejected bundle: " + firstErr, true);
+      }
+    }).catch(function () {
+      if (btn) btn.disabled = false;
+      showPeBanner("err", "Validation request failed.", true);
+    });
+  }
+
+  function submitPolicyMutation(endpoint, payload, isRevert) {
+    var btnApply = $("peBtnApply"), btnRevert = $("peBtnRevert");
+    if (btnApply) btnApply.disabled = true;
+    if (btnRevert) btnRevert.disabled = true;
+    var hist = (last && last.policy && last.policy.history) || [];
+    var maxSeq = hist.reduce(function (mx, item) { return Math.max(mx, item.seq || 0); }, 0);
+    fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (body) { return { ok: r.ok, status: r.status, body: body }; });
+    }).then(function (res) {
+      var b = res.body || {};
+      if (!res.ok) {
+        if (btnApply) btnApply.disabled = !(peCurrent && peCurrent.editable);
+        if (btnRevert) btnRevert.disabled = !(peCurrent && peCurrent.editable && peCurrent.can_revert);
+        if ((b.errors && b.errors.length) || b.error) {
+          renderPeDiff({ valid: false, error: b.error, errors: b.errors, stale_version: b.stale_version });
+        }
+        var msg = b.error || (b.errors && b.errors.join("; ")) || ("HTTP " + res.status);
+        showPeBanner("err", (isRevert ? "Revert" : "Apply") + " rejected: " + msg, true);
+        return;
+      }
+      if (b.yaml) $("peYaml").value = b.yaml;
+      peCurrent = Object.assign({}, peCurrent || {}, {
+        loaded: true,
+        editable: true,
+        signed: true,
+        verified: true,
+        signer_key_id: b.signer_key_id || (peCurrent && peCurrent.signer_key_id),
+        bundle_version: b.new_version,
+        digest: b.new_digest,
+        yaml: b.yaml || $("peYaml").value,
+        can_revert: !!b.can_revert,
+        previous_version: b.previous_version || 0
+      });
+      updatePeMeta();
+      pendingReloadAfterSeq = maxSeq;
+      pendingReloadVersion = b.new_version || 0;
+      if (btnApply) btnApply.disabled = !peCurrent.editable;
+      if (btnRevert) {
+        btnRevert.disabled = !peCurrent.editable || !peCurrent.can_revert;
+        btnRevert.title = (peCurrent.can_revert && peCurrent.previous_version) ? ("Revert to v" + peCurrent.previous_version) : "";
+      }
+      $("peVerPill").textContent = "v" + (b.new_version || 1) + " · DSSE verified";
+      renderPeDiff(b);
+      showPeBanner("ok", "Ed25519 DSSE signed (" + (b.signer_key_id || "dsse") + ") · v" + b.old_version + " → v" + b.new_version + " written atomically · awaiting broker hot-reload…");
+      loadCatalog();
+      setTimeout(refresh, 900);
+      setTimeout(refresh, 1800);
+      setTimeout(refresh, 3000);
+    }).catch(function () {
+      if (btnApply) btnApply.disabled = !(peCurrent && peCurrent.editable);
+      if (btnRevert) btnRevert.disabled = !(peCurrent && peCurrent.editable && peCurrent.can_revert);
+      showPeBanner("err", (isRevert ? "Revert" : "Apply") + " request failed.", true);
+    });
+  }
+
+  function applyPolicy() {
+    var ed = $("peYaml");
+    if (!ed || !ed.value.trim()) { showPeBanner("warn", "Editor is empty — load or paste policy YAML first."); return; }
+    submitPolicyMutation("/api/policy/apply", {
+      yaml: ed.value,
+      auto_bump_version: $("peAutoBump").checked,
+      operator: operator,
+      reason: "live policy-as-code update from SOC console"
+    }, false);
+  }
+
+  function revertPolicy() {
+    submitPolicyMutation("/api/policy/revert", { operator: operator }, true);
+  }
+
+  function applyRulePreset(opts) {
+    var ed = $("peYaml"), txt = ed ? ed.value : "";
+    if (!txt.trim()) { showPeBanner("warn", "No policy YAML loaded in editor."); return; }
+    var m = opts.blockRe.exec(txt);
+    if (!m) { showPeBanner("warn", "Rule " + opts.ruleId + " not found in current YAML."); return; }
+    var block = m[1];
+    if (!opts.matchRe.test(block)) {
+      peFindOffset = 0;
+      jumpToPolicyText(opts.ruleId);
+      showPeBanner("warn", opts.alreadyRe.test(block)
+        ? (opts.label + " is already applied in the editor.")
+        : (opts.label + " could not match baseline threshold (already modified)."));
+      validatePolicy();
+      return;
+    }
+    ed.value = txt.slice(0, m.index) + opts.transform(block) + m[2] + txt.slice(m.index + m[0].length);
+    updatePeMeta();
+    peFindOffset = 0;
+    jumpToPolicyText(opts.ruleId);
+    validatePolicy();
+  }
+
+  if ($("peYaml")) {
+    $("peYaml").addEventListener("input", updatePeMeta);
+    $("peBtnFind").addEventListener("click", function () { jumpToPolicyText($("peFind").value); });
+    $("peFind").addEventListener("input", function () { peFindOffset = 0; });
+    $("peFind").addEventListener("keydown", function (k) {
+      if (k.key === "Enter") { k.preventDefault(); jumpToPolicyText(this.value); }
+    });
+    $("peBtnValidate").addEventListener("click", validatePolicy);
+    $("peBtnApply").addEventListener("click", applyPolicy);
+    $("peBtnRevert").addEventListener("click", revertPolicy);
+    $("peBtnReset").addEventListener("click", function () {
+      if ($("peDiffBox")) { $("peDiffBox").hidden = true; clear($("peDiffBox")); }
+      loadPolicyEditor(false);
+    });
+    $("pePresetRefund").addEventListener("click", function () {
+      applyRulePreset({
+        ruleId: "support.arg.refund_hard_cap",
+        label: "Refund cap $250",
+        blockRe: /(id:\s*["']?support\.arg\.refund_hard_cap["']?[\s\S]*?)(step_up_when:)/,
+        matchRe: /max_num:\s*2000\b/,
+        alreadyRe: /max_num:\s*250\b/,
+        transform: function (b) { return b.replace(/max_num:\s*2000\b/, "max_num: 250").replace(/above 2,000/g, "above 250"); }
+      });
+    });
+    $("pePresetPayment").addEventListener("click", function () {
+      applyRulePreset({
+        ruleId: "finance.arg.payment_amount_cap",
+        label: "Payment cap $1k",
+        blockRe: /(id:\s*["']?finance\.arg\.payment_amount_cap["']?[\s\S]*?)(forbid_when:)/,
+        matchRe: /max_num:\s*10000\b/,
+        alreadyRe: /max_num:\s*1000\b/,
+        transform: function (b) { return b.replace(/max_num:\s*10000\b/, "max_num: 1000").replace(/10,000/g, "1,000"); }
+      });
+    });
+    $("pePresetStepUp").addEventListener("click", function () {
+      applyRulePreset({
+        ruleId: "finance.stepup.payment_high_value",
+        label: "Payment step-up $100",
+        blockRe: /(id:\s*["']?finance\.stepup\.payment_high_value["']?[\s\S]*?)(finance\.stepup\.payment_new_payee)/,
+        matchRe: /gt_num:\s*1000\b/,
+        alreadyRe: /gt_num:\s*100\b/,
+        transform: function (b) { return b.replace(/gt_num:\s*1000\b/, "gt_num: 100").replace(/1,000/g, "100"); }
+      });
+    });
+    $("pePresetCrm").addEventListener("click", function () {
+      applyRulePreset({
+        ruleId: "support.arg.crm_limit_cap",
+        label: "CRM batch cap 3",
+        blockRe: /(id:\s*["']?support\.arg\.crm_limit_cap["']?[\s\S]*?)(crm_refund_issue)/,
+        matchRe: /max_num:\s*10\b/,
+        alreadyRe: /max_num:\s*3\b/,
+        transform: function (b) { return b.replace(/max_num:\s*10\b/, "max_num: 3").replace(/10 CRM/g, "3 CRM"); }
+      });
+    });
+    $("pePresetInvalid").addEventListener("click", function () {
+      var ed = $("peYaml"), txt = ed ? ed.value : "";
+      if (!txt.trim()) { showPeBanner("warn", "No policy YAML loaded in editor."); return; }
+      if (/default_action:\s*BLOCK\b/.test(txt)) {
+        ed.value = txt.replace(/default_action:\s*BLOCK\b/, "default_action: ALLOW_ALL_UNSAFE");
+        updatePeMeta();
+      } else if (!/default_action:\s*ALLOW_ALL_UNSAFE\b/.test(txt)) {
+        showPeBanner("warn", "default_action: BLOCK not found in current YAML.");
+      }
+      peFindOffset = 0;
+      jumpToPolicyText("default_action:");
+      validatePolicy();
+    });
+  }
+
   function renderPolicyAndLatency(s) {
     var p = s.policy || {}, h = $("policy"); clear(h);
-    var rc = (p.history || []).length;
+    var hist = p.history || [];
+    var rc = hist.length;
     $("polSub").textContent = rc + " reload" + (rc === 1 ? "" : "s");
+    if (pendingReloadVersion) {
+      var matched = hist.filter(function (x) {
+        return x.new_version === pendingReloadVersion && (!pendingReloadAfterSeq || x.seq > pendingReloadAfterSeq);
+      })[0];
+      if (matched) {
+        var ver = pendingReloadVersion;
+        pendingReloadVersion = 0;
+        pendingReloadAfterSeq = 0;
+        if (!matched.error) {
+          showPeBanner("ok", "Broker hot-reloaded v" + matched.old_version + " → v" + matched.new_version + " in " + fmtUS(matched.duration_us) + " (0 restarts · audit seq #" + matched.seq + " · " + (matched.privilege_change || "unchanged") + ")", true);
+        } else {
+          showPeBanner("err", "Broker rejected hot-reload to v" + ver + ": " + matched.error, true);
+        }
+        loadPolicyEditor(true);
+      }
+    }
     var dl = el("dl", "kv2");
     function kv(k, v) { dl.appendChild(el("dt", "", k)); dl.appendChild(el("dd", "", v)); }
-    kv("Bundle version", p.version ? "v" + p.version : "—");
-    kv("Digest", short(p.digest));
+    kv("Bundle version", p.version ? "v" + p.version : (peCurrent && peCurrent.bundle_version ? "v" + peCurrent.bundle_version : "—"));
+    kv("Digest", short(p.digest || (peCurrent && peCurrent.digest)));
     var agCount = (catalog && catalog.loaded) ? catalog.agents.length : ((s.trust && s.trust.agents) ? s.trust.agents.length : 0);
     var tlCount = (catalog && catalog.loaded) ? catalog.tools.length : 26;
     kv("Scope", (agCount || 5) + " agents · " + tlCount + " tools");
     kv("Last reload", p.last_reload_ts ? hms(p.last_reload_ts) + " UTC" : "loaded at start");
     kv("Swap latency", p.last_reload_us ? fmtUS(p.last_reload_us) : "—");
+    if (peCurrent && peCurrent.loaded) {
+      var signTxt = peCurrent.verified
+        ? ("verified (" + (peCurrent.signer_key_id || peCurrent.key_id || "dsse") + ")")
+        : (peCurrent.signed ? ("signed (" + (peCurrent.signer_key_id || peCurrent.key_id || "dsse") + ")") : "unsigned");
+      kv("DSSE signing", signTxt);
+    }
     if ($("pkiPol")) $("pkiPol").textContent = "bundle v" + (p.version || 1) + " · " + short(p.digest);
     if ($("pkiAud")) {
       var ii = s.integrity || {};
@@ -2099,10 +2545,29 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
       $("pkiAppr").textContent = catalog.connectors.approver_enabled ? ("enabled · 4-eyes ≥ " + pct(catalog.connectors.four_eyes_min_risk_milli || 700)) : "standby (--enable-approver)";
     }
     h.appendChild(dl);
-    (p.history || []).slice(0, 5).forEach(function (x) {
-      var b = el("div", "box"); b.style.marginTop = "10px";
-      b.appendChild(el("div", "mono", "v" + x.old_version + " → v" + x.new_version + " · " + (x.privilege_change || "unchanged")));
+    hist.slice(0, 5).forEach(function (x) {
+      var b = el("div", "box pol-hist"); b.style.marginTop = "10px";
+      var top = el("div");
+      top.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap";
+      top.appendChild(el("span", "mono", "v" + x.old_version + " → v" + x.new_version));
+      var chg = x.privilege_change || "unchanged";
+      var bCls = x.error ? "block" : (chg === "narrowed" ? "allow" : (chg === "expanded" ? "monitor" : "info"));
+      top.appendChild(el("span", "dec " + bCls, x.error ? "error" : chg));
+      b.appendChild(top);
       b.appendChild(el("div", "cap", (x.trigger || "reload") + " · " + hms(x.ts) + (x.duration_us ? " · " + fmtUS(x.duration_us) : "")));
+      if (x.error) {
+        var errLine = el("div", "cap mono", x.error);
+        errLine.style.color = css("--block");
+        b.appendChild(errLine);
+      } else if (x.privilege_diff && x.privilege_diff.length) {
+        b.appendChild(el("div", "cap mono", x.privilege_diff.join(" · ")));
+      }
+      if (x.seq) {
+        b.tabIndex = 0;
+        b.setAttribute("role", "button");
+        b.addEventListener("click", function () { openD(x.seq, b); });
+        b.addEventListener("keydown", function (k) { if (k.key === "Enter" || k.key === " ") { k.preventDefault(); openD(x.seq, b); } });
+      }
       h.appendChild(b);
     });
 
@@ -2955,7 +3420,7 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
       }
     });
   }
-  route(); drawMetricsBars(); tick(); loadCatalog(); refresh(); renderApprovals();
+  route(); drawMetricsBars(); tick(); loadCatalog(); refresh(); renderApprovals(); loadPolicyEditor(true);
   setInterval(tick, 1000);
   setInterval(refresh, 5000);
   setInterval(renderApprovals, 5000);
@@ -2967,6 +3432,7 @@ html[data-theme="dark"] { --allow:#99b0a6; --monitor:#c0aa84; --stepup:#a6acc3; 
       if (ev && ev.seq) {
         live.set(ev.seq, ev);
         lastSyncAt = Date.now();
+        if (ev.kind === "policy_reload") { refresh(); loadCatalog(); }
         if (last) {
           if (ev.seq > (last.head_seq || 0)) last.head_seq = ev.seq;
           mergeFeed(); renderKpis(last); renderFeed(); renderSpotlight(); renderThreats(last); renderLiveTimeline();

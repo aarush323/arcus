@@ -43,14 +43,15 @@ type CatalogAgent struct {
 
 // ConnectorStatus reports live readiness of external observability & control integrations.
 type ConnectorStatus struct {
-	MetricsConfigured bool     `json:"metrics_configured"`
-	MetricsSource     string   `json:"metrics_source,omitempty"`
-	WitnessConfigured bool     `json:"witness_configured"`
-	AnchorConfigured  bool     `json:"anchor_configured"`
-	ApproverEnabled   bool     `json:"approver_enabled"`
-	FourEyesTools     []string `json:"four_eyes_tools"`
-	FourEyesMinRisk   int      `json:"four_eyes_min_risk_milli"`
-	PolicyConfigured  bool     `json:"policy_configured"`
+	MetricsConfigured   bool     `json:"metrics_configured"`
+	MetricsSource       string   `json:"metrics_source,omitempty"`
+	WitnessConfigured   bool     `json:"witness_configured"`
+	AnchorConfigured    bool     `json:"anchor_configured"`
+	ApproverEnabled     bool     `json:"approver_enabled"`
+	FourEyesTools       []string `json:"four_eyes_tools"`
+	FourEyesMinRisk     int      `json:"four_eyes_min_risk_milli"`
+	PolicyConfigured    bool     `json:"policy_configured"`
+	PolicyEditorEnabled bool     `json:"policy_editor_enabled"`
 }
 
 // CatalogResponse is served at GET /api/catalog (read-only structural view, never raw secrets).
@@ -84,6 +85,16 @@ func newCatalogCache(path string, fourEyesTools []string) *catalogCache {
 		}
 	}
 	return &catalogCache{path: strings.TrimSpace(path), fourEyes: fe}
+}
+
+func (c *catalogCache) invalidate() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cached.Loaded = false
+	c.size = -1
 }
 
 type rawPolicyDoc struct {
@@ -306,14 +317,15 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(feTools)
 	conn := ConnectorStatus{
-		MetricsConfigured: s.opts.MetricsURL != "",
-		MetricsSource:     s.opts.MetricsURL,
-		WitnessConfigured: s.opts.WitnessPubkeyPath != "",
-		AnchorConfigured:  s.opts.AnchorDir != "",
-		ApproverEnabled:   s.approvals.enabled,
-		FourEyesTools:     feTools,
-		FourEyesMinRisk:   s.approvals.fourEyesMinRisk,
-		PolicyConfigured:  s.opts.PolicyPath != "",
+		MetricsConfigured:   s.opts.MetricsURL != "",
+		MetricsSource:       s.opts.MetricsURL,
+		WitnessConfigured:   s.opts.WitnessPubkeyPath != "",
+		AnchorConfigured:    s.opts.AnchorDir != "",
+		ApproverEnabled:     s.approvals.enabled,
+		FourEyesTools:       feTools,
+		FourEyesMinRisk:     s.approvals.fourEyesMinRisk,
+		PolicyConfigured:    s.opts.PolicyPath != "",
+		PolicyEditorEnabled: s.policyEd != nil && s.policyEd.enabled,
 	}
 	writeJSON(w, s.catalog.snapshot(conn))
 }

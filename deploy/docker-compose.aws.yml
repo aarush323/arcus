@@ -91,6 +91,11 @@ services:
       issuer-init-aws:
         condition: service_completed_successfully
 
+  approval-credentials:
+    depends_on:
+      policy-init:
+        condition: service_completed_successfully
+
   metrics-credentials:
     depends_on:
       issuer-init-aws:
