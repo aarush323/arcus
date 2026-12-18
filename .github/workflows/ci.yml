@@ -87,7 +87,7 @@ jobs:
     needs: [go, policy, lint, docker]
     concurrency:
       group: deploy-aws-production
-      cancel-in-progress: false
+      cancel-in-progress: true
     if: |
       github.repository == 'aarush323/arcus' &&
       github.ref == 'refs/heads/main' &&
