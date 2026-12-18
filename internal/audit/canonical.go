@@ -189,6 +189,7 @@ type recordWithoutHash struct {
 	Explanation       ExplanationRef    `json:"explanation"`
 	StepUp            *StepUpRef        `json:"step_up"`
 	ResultSHA256      string            `json:"result_sha256"`
+	ResultRedacted    map[string]string `json:"result_redacted,omitempty"`
 	QuarantineSHA256  string            `json:"quarantine_sha256"`
 	TaintLabels       []string          `json:"taint_labels"`
 	LatencyUS         int64             `json:"latency_us"`
@@ -253,6 +254,7 @@ func toRecordWithoutHash(r Record) recordWithoutHash {
 		Explanation:       r.Explanation,
 		StepUp:            r.StepUp,
 		ResultSHA256:      r.ResultSHA256,
+		ResultRedacted:    r.ResultRedacted,
 		QuarantineSHA256:  r.QuarantineSHA256,
 		TaintLabels:       r.TaintLabels,
 		LatencyUS:         r.LatencyUS,
