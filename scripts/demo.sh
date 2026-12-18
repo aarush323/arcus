@@ -6,6 +6,8 @@
 #
 # Usage:
 #   sh scripts/demo.sh                        # Full 5-act automated demo on Tailscale VM (100.86.112.16)
+#   sh scripts/demo.sh --reset-only           # Zero out SOC dashboard to 0 calls/blocks/approvals and exit
+#   sh scripts/demo.sh --reset                # Zero out SOC dashboard to 0, then run full 5-act demo
 #   sh scripts/demo.sh --interactive          # Pause at Act 4 to click Alice -> Alice(409) -> Bob live in SOC UI
 #   sh scripts/demo.sh --hydrogen             # Also spawn 20 parallel autonomous Gemini 4 Hydrogen LLM subagents
 #   sh scripts/demo.sh --start                # Auto-start EC2 VM if stopped, wait for Tailscale, then run demo
@@ -24,6 +26,8 @@ MODE="tailscale"
 APPROVE_MODE="auto"
 PAUSE_ACTS=0
 AUTO_START=0
+RESET_STATE=0
+RESET_ONLY=0
 RUN_HYDROGEN=0
 HYDROGEN_AGENTS="${ZT_HYDROGEN_AGENTS:-20}"
 HYDROGEN_MODEL="${ZT_HYDROGEN_MODEL:-gemini-4-hydrogen-medium}"
@@ -44,6 +48,8 @@ while [ $# -gt 0 ]; do
 	--interactive) APPROVE_MODE="interactive"; shift ;;
 	--pause) PAUSE_ACTS=1; shift ;;
 	--start) AUTO_START=1; shift ;;
+	--reset) RESET_STATE=1; shift ;;
+	--reset-only) RESET_STATE=1; RESET_ONLY=1; shift ;;
 	--hydrogen) RUN_HYDROGEN=1; shift ;;
 	--hydrogen=*) RUN_HYDROGEN=1; HYDROGEN_AGENTS="${1#--hydrogen=}"; shift ;;
 	--hydrogen-agents)
@@ -170,8 +176,43 @@ PY
 	MCP_CURL_TLS="--cacert $CREDS_DIR/ca.crt --cert $CREDS_DIR/client.crt --key $CREDS_DIR/client.key"
 	SOC_CURL_TLS=""
 
-	sub "Resetting broker session/trust state on arcus-vm ($VM_IP) for clean demo run..."
-	vm_run 'docker restart deploy-broker-1 >/dev/null'
+	if [ "$RESET_STATE" = 1 ]; then
+		say "Resetting arcus-vm telemetry to 0 (audit, checkpoints, witness anchor, quarantine, approvals)"
+		vm_run 'set -eu
+			docker stop deploy-broker-1 deploy-soc-1 deploy-zt-witness-1 >/dev/null
+			docker run --rm --entrypoint /bin/sh \
+				-v deploy_zt_audit:/audit \
+				-v deploy_zt_witness:/wit \
+				-v deploy_zt_quarantine:/quar \
+				arcus-sim:local -ec "
+				rm -f /audit/audit.jsonl /audit/audit.jsonl.* /audit/checkpoints/* /wit/anchor/* /wit/state/* /quar/* 2>/dev/null || true
+			"
+			docker start deploy-zt-witness-1 >/dev/null
+			sleep 1
+			docker start deploy-broker-1 deploy-soc-1 >/dev/null
+		'
+		_ready=0
+		for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+			# shellcheck disable=SC2086
+			_code=$(curl -sS $MCP_CURL_TLS --max-time 2 -o /dev/null -w '%{http_code}' "https://$VM_IP:8080/mcp/core" 2>/dev/null || echo 000)
+			if [ "$_code" != "000" ] && [ "$_code" != "503" ] \
+				&& curl -sS --max-time 2 -H "Authorization: Bearer $SOC_TOK" -o /dev/null "$SOC_URL/api/summary" 2>/dev/null; then
+				_ready=1
+				break
+			fi
+			sleep 1
+		done
+		[ "$_ready" = 1 ] || fail "Broker/SOC on $VM_IP did not become ready after reset"
+		ok "Dashboard zeroed (0 calls, 0 blocks, 0 quarantined, 0 approvals)"
+		if [ "$RESET_ONLY" = 1 ]; then
+			printf '   SOC Console (Dark):  %s/console?theme=dark\n' "${ZT_PUBLIC_URL:-https://arcus-vm.tailef221f.ts.net}"
+			printf '   SOC Console (Light): %s/console\n' "${ZT_PUBLIC_URL:-https://arcus-vm.tailef221f.ts.net}"
+			exit 0
+		fi
+	else
+		sub "Resetting broker session/trust state on arcus-vm ($VM_IP) for clean demo run..."
+		vm_run 'docker restart deploy-broker-1 >/dev/null'
+	fi
 
 	sub "Batch-minting 12 fresh mTLS-bound agent session JWTs on arcus-vm ($VM_IP)..."
 	vm_run 'docker run --rm --entrypoint /bin/sh -v deploy_zt_issuer_keys:/ik:ro arcus-sim:local -ec "

@@ -107,8 +107,9 @@ services:
 
   grafana:
     environment:
-      GF_SERVER_ROOT_URL: "${ZT_SOC_ORIGIN:-http://100.86.112.16}/grafana/"
+      GF_SERVER_ROOT_URL: "${ZT_PUBLIC_URL:-https://arcus-vm.tailef221f.ts.net}/grafana/"
       GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_SERVER_ENABLE_GZIP: "true"
 
   edge:
     ports: !override

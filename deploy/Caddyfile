@@ -1,4 +1,12 @@
-{$ZT_SOC_ORIGIN:http://100.86.112.16}, http://arcus-vm, http://arcus-vm.tailef221f.ts.net {
+{$ZT_SOC_ORIGIN:http://100.86.112.16}, http://100.86.112.16, http://arcus-vm, http://arcus-vm.tailef221f.ts.net {
+	# Static Grafana JS/CSS/fonts (no metrics/data) — skip per-asset forward_auth for fast load.
+	@grafana_static path /grafana/public/*
+	handle @grafana_static {
+		reverse_proxy http://grafana:3000 {
+			header_up -Authorization
+		}
+	}
+
 	# Grafana (authenticated via SOC forward_auth using the same soc.token Basic/Bearer session).
 	@grafana path /grafana /grafana/*
 	handle @grafana {
