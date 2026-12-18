@@ -1,4 +1,4 @@
-{$ZT_SOC_DOMAIN} {
+{$ZT_SOC_ORIGIN:http://100.86.112.16}, http://arcus-vm, http://arcus-vm.tailef221f.ts.net {
 	# Grafana (authenticated via SOC forward_auth using the same soc.token Basic/Bearer session).
 	@grafana path /grafana /grafana/*
 	handle @grafana {

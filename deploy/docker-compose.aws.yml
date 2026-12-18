@@ -2,7 +2,7 @@
 #   docker-compose.yml + docker-compose.scale.yml + docker-compose.multimcp.yml + docker-compose.approver.yml + docker-compose.observability.yml
 #
 # Usage (on EC2):
-#   ZT_PUBLIC_IP=15.134.76.101 ZT_SOC_DOMAIN=15-134-76-101.sslip.io docker compose \
+#   ZT_PUBLIC_IP=100.86.112.16 ZT_SOC_ORIGIN=http://100.86.112.16 docker compose \
 #     -f deploy/docker-compose.yml \
 #     -f deploy/docker-compose.scale.yml \
 #     -f deploy/docker-compose.multimcp.yml \
@@ -45,7 +45,7 @@ services:
     pids_limit: 64
     logging: *default-logging
     environment:
-      ZT_PUBLIC_IP: "${ZT_PUBLIC_IP:?ZT_PUBLIC_IP must be set to the EC2 Elastic IP}"
+      ZT_PUBLIC_IP: "${ZT_PUBLIC_IP:-100.86.112.16}"
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
@@ -61,7 +61,7 @@ services:
         basicConstraints=critical,CA:FALSE
         keyUsage=critical,digitalSignature
         extendedKeyUsage=serverAuth,clientAuth
-        subjectAltName=DNS:$${name},DNS:localhost,IP:127.0.0.1,IP:$${ZT_PUBLIC_IP}
+        subjectAltName=DNS:$${name},DNS:localhost,DNS:arcus-vm,DNS:arcus-vm.tailef221f.ts.net,IP:127.0.0.1,IP:$${ZT_PUBLIC_IP}
         EOF
           openssl x509 -req -in "/tmp/$${name}.csr" \
             -CA /shared/issuer/pki/ca.crt -CAkey /shared/issuer/pki/ca.key \
@@ -84,7 +84,7 @@ services:
       issuer-init-aws:
         condition: service_completed_successfully
     environment:
-      ZT_ALLOWED_HOSTS: "127.0.0.1,localhost,broker,${ZT_PUBLIC_IP}"
+      ZT_ALLOWED_HOSTS: "127.0.0.1,localhost,broker,${ZT_PUBLIC_IP:-100.86.112.16},arcus-vm,arcus-vm.tailef221f.ts.net"
 
   soc:
     depends_on:
@@ -102,12 +102,12 @@ services:
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=24h
       - --web.enable-lifecycle
-      - --web.external-url=https://${ZT_SOC_DOMAIN}/prometheus/
+      - --web.external-url=${ZT_SOC_ORIGIN:-http://100.86.112.16}/prometheus/
       - --web.route-prefix=/
 
   grafana:
     environment:
-      GF_SERVER_ROOT_URL: "https://${ZT_SOC_DOMAIN}/grafana/"
+      GF_SERVER_ROOT_URL: "${ZT_SOC_ORIGIN:-http://100.86.112.16}/grafana/"
       GF_SERVER_SERVE_FROM_SUB_PATH: "true"
 
   edge:
@@ -135,7 +135,7 @@ services:
     stop_grace_period: 5s
     logging: *default-logging
     environment:
-      ZT_SOC_DOMAIN: "${ZT_SOC_DOMAIN:?ZT_SOC_DOMAIN must be set (e.g. 15-134-76-101.sslip.io)}"
+      ZT_SOC_ORIGIN: "${ZT_SOC_ORIGIN:-http://100.86.112.16}"
     ports:
       - "0.0.0.0:80:80"
       - "0.0.0.0:443:443"

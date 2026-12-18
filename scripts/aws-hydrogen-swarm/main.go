@@ -45,7 +45,7 @@ func main() {
 	stagger := flag.Duration("stagger", 350*time.Millisecond, "stagger delay between spawning agents")
 	agentTimeout := flag.Duration("timeout", 150*time.Second, "per-agent timeout")
 	credsDir := flag.String("creds", defaultCreds, "directory with ca.crt, client.crt, client.key, and <role>.token")
-	brokerHost := flag.String("host", "15.134.76.101", "Arcus broker IP/host")
+	brokerHost := flag.String("host", "100.86.112.16", "Arcus broker IP/host")
 	brokerPort := flag.Int("port", 8080, "Arcus broker mTLS port")
 	flag.Parse()
 

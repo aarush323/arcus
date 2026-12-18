@@ -57,8 +57,8 @@ func main() {
 	defaultCreds := filepath.Join(home, ".arcus-aws-demo")
 
 	credsDir := flag.String("creds", defaultCreds, "directory with ca.crt, client.crt, client.key, and <role>.token")
-	hostHeader := flag.String("host", "15.134.76.101", "TLS ServerName and HTTP Host header")
-	dialAddr := flag.String("addr", "15.134.76.101:8080", "broker host:port to connect to")
+	hostHeader := flag.String("host", "100.86.112.16", "TLS ServerName and HTTP Host header")
+	dialAddr := flag.String("addr", "100.86.112.16:8080", "broker host:port to connect to")
 	stagger := flag.Duration("stagger", 120*time.Millisecond, "stagger delay between launching agents (0s for instant)")
 	burstN := flag.Int("burst", 50, "concurrent burst agents after the 20 scenarios (0 to disable)")
 	stress := flag.Bool("stress", false, "also run a 25->50->100->150 simultaneous concurrency stretch sweep")
