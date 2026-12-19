@@ -131,7 +131,7 @@ ssh -i "$ZT_SSH_KEY" "ubuntu@$ZT_PUBLIC_IP" '
 
 ### CI deploy
 
-`.github/workflows/ci.yml` job `deploy-vm` runs only on `main` for `aarush323/arcus`, and only when environment `aws-production` has both `AWS_DEPLOY_ROLE_ARN` and `AWS_INSTANCE_ID`. The job assumes the role with GitHub OIDC and sends an SSM command. It does not use a static access key or an inbound SSH session from the runner.
+`.github/workflows/deploy-vm.yml` is a manual (`workflow_dispatch`) workflow that runs only on `main` for `aarush323/arcus`, and only when environment `aws-production` has both `AWS_DEPLOY_ROLE_ARN` and `AWS_INSTANCE_ID`. Keeping it separate from `.github/workflows/ci.yml` lets CI stay green when the EC2 instance is stopped. The job assumes the role with GitHub OIDC and sends an SSM command. It does not use a static access key or an inbound SSH session from the runner.
 
 On the instance, `~/arcus/.env.aws` supplies `ZT_PUBLIC_IP` and the SOC origin. The post-deploy probe uses that origin when it is set, and otherwise `https://127.0.0.1:8090`.
 
