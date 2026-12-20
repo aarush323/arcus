@@ -320,7 +320,6 @@ Full reference: [`techspec/PROXY.md`](techspec/PROXY.md).
 | `deploy/` | Distroless Dockerfiles, Compose stack, pinned `models.lock` |
 | `scripts/demo.sh` | Scripted local or remote demo |
 | `bench/`, `train/` | Evaluation harness, published result summaries, training scripts |
-| [`docs/guides/`](docs/guides/LEARN_ARCUS.md) | Architecture guide, [printable HTML](docs/guides/LEARN_ARCUS.html), [editable diagram](docs/guides/arcus-architecture.excalidraw) |
 | [`docs/project/`](docs/project/) | [Engineering backlog](docs/project/TODO.md), [handoff](docs/project/HANDOFF.md), [audit](docs/project/ZERO_TRUST_AUDIT.md) and [issue tracker](docs/project/ISSUES.md) |
 | [`research/`](research/README.md), [`ideas/`](ideas/README.md) | Research notes and design explorations |
 | `techspec/` | `ARCHITECTURE`, `THREAT_MODEL`, `PROXY`, `POLICY`, `DETECT`, `DECISIONS`, `AUDIT`, `EVAL`, `SOC` |
