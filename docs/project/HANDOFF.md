@@ -34,7 +34,7 @@ Read **`writeup/DEMO_SCRIPT.md`** first — it has the exact narration, screen l
 ### One-command local demo stack (for Acts 0, 1, 4, 5):
 ```sh
 git pull origin main
-docker compose -f deploy/docker-compose.yml up --build
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml up -d --build
 sh scripts/demo.sh --compose       # scripted scenario against that stack
 # Console: https://127.0.0.1:8090/console
 ```

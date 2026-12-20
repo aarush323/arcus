@@ -782,9 +782,9 @@ flows:
   <h3>Why Go?</h3>
   <p>One static binary, no GPU required, millisecond latency, cheap concurrency for per-agent queues, and <code>atomic.Pointer</code> swaps for zero-downtime policy reloads. Only the ONNX classifier uses CGo; embeddings are pure Go so the fast path stays C-free.</p>
   <h3>Official engineering diagrams (in this repo)</h3>
-  <p><img class="diagram" src="writeup/arcus-arch.png" alt="Official Arcus architecture diagram"></p>
+  <p><img class="diagram" src="../../writeup/arcus-arch.png" alt="Official Arcus architecture diagram"></p>
   <p class="cap">Official architecture diagram — <code>writeup/arcus-arch.png</code> (editable source: <code>writeup/arcus-arch.drawio</code> in <a href="https://app.diagrams.net" style="color:var(--cyan)">diagrams.net</a>).</p>
-  <p><img class="diagram" src="writeup/architecture-trust-boundaries.png" alt="Trust boundaries diagram"></p>
+  <p><img class="diagram" src="../../writeup/architecture-trust-boundaries.png" alt="Trust boundaries diagram"></p>
   <p class="cap">Trust boundaries &amp; control plane — <code>writeup/architecture-trust-boundaries.png</code>. Rules: agent→broker (verify badge) · broker→tool (output untrusted) · operator→broker (signed only) · broker→evidence (witness co-signs).</p>
 </section>
 
@@ -804,9 +804,8 @@ flows:
   </table>
   <div class="callout warn"><b>Honest limits (good to mention upfront):</b> ML layers run on strict time budgets (classifier timeout degrades reads to MONITOR and blocks/withholds writes &amp; admin); thresholds are tuned per channel (a quarantined <code>structuredContent</code> field's plain-text mirror can occasionally sit below its own threshold); Arcus only governs MCP tool calls/results, not out-of-band channels; in Compose demos, offline CA/issuer keys live in the isolated <code>zt_issuer_keys</code> volume (never mounted into runtime services) and production replaces <code>issuer-init</code> with an external HSM/KMS.</div>
   <h3>Run it yourself</h3>
-  <pre>sh scripts/demo.sh            # full zero-trust stack (mTLS + ZT_STRICT_MODE) + 7 live calls
-sh scripts/demo-theatre.sh    # 4 attack scenarios + live audit-tamper detection
-sh scripts/demo-pins.sh       # rug-pull → BLOCK → signed re-approval, zero restarts
+  <pre>docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml up -d --build
+sh scripts/demo.sh --compose  # run against the local stack
 # 50-agent scale mode (Nginx L4 + 4 ONNX workers + 64-record group commit):
 docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml up -d
 # Multi-MCP mode (/mcp/core + /mcp/hr with server-scoped pins):
@@ -814,8 +813,8 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml -
 # AWS EC2 public demo (adds Caddy Let's Encrypt :443 → SOC + offline SAN re-signer):
 ZT_PUBLIC_IP=&lt;ip&gt; ZT_SOC_DOMAIN=&lt;domain&gt; docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml -f deploy/docker-compose.multimcp.yml -f deploy/docker-compose.aws.yml up -d
 # Live AWS multi-agent demo launchers:
-sh scripts/demo-aws-20agents.sh   # 20-agent + 50-burst + saturation stress CLI
-sh scripts/demo-aws-hydrogen.sh   # 20 parallel autonomous live AI agents
+sh scripts/demo.sh --tailscale             # requires ZT_PUBLIC_IP
+sh scripts/demo.sh --tailscale --hydrogen  # include Hydrogen agents
 # SOC console → https://127.0.0.1:8090/console (or https://&lt;ZT_SOC_DOMAIN&gt;/console on AWS)</pre>
   <h3>Suggested reading order in the code</h3>
   <p><code>cmd/broker/main.go</code> (wiring) → <code>internal/gateway/call.go</code> (pipeline) → <code>internal/decide/decide.go</code> (verdict ladder) → <code>internal/detect/engine.go</code> + <code>response.go</code> (Gate 1) → <code>policy/acme.yaml</code> → specs in <code>techspec/</code>. Editable guide: <code>LEARN_ARCUS.md</code> · Draggable diagram: <code>arcus-architecture.excalidraw</code>.</p>

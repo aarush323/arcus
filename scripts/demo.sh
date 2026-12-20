@@ -2,7 +2,7 @@
 # scripts/demo.sh — Live demo runner for Arcus.
 #
 # Local (no operator file): start the stack, then run the scripted scenario.
-#   docker compose -f deploy/docker-compose.yml up --build
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml up -d --build
 #   sh scripts/demo.sh --compose
 # Remote: copy deploy/demo.local.env.example to deploy/demo.local.env (gitignored)
 # and set ZT_PUBLIC_IP. sh scripts/demo.sh then targets that broker.
@@ -246,7 +246,7 @@ PY
 		if [ "$RESET_ONLY" = 1 ]; then
 			_pub="${ZT_PUBLIC_URL:-$SOC_ORIGIN}"
 			printf '   SOC Console (Dark):  %s/console?theme=dark\n' "$_pub"
-			printf '   SOC Console (Light): %s/console\n' "$_pub"
+			printf '   SOC Console (Light): %s/console?theme=light\n' "$_pub"
 			exit 0
 		fi
 	else
@@ -317,6 +317,17 @@ else
 	SOC_TOK=$($COMPOSE run --rm --no-deps -T --entrypoint sh issuer-init -c 'cat /shared/soc/soc.token' 2>/dev/null || true)
 	MCP_CURL_TLS="--cacert $WORK/tls/ca.crt --cert $WORK/tls/client.crt --key $WORK/tls/client.key"
 	SOC_CURL_TLS="$MCP_CURL_TLS"
+	# Compose starts the relay before the broker finishes model warm-up.
+	# A GET on the POST-only MCP route returns 405 without issuing a tool call.
+	attempts=0
+	while :; do
+		# shellcheck disable=SC2086
+		status=$(curl -s $MCP_CURL_TLS --max-time 2 -o /dev/null -w '%{http_code}' "$MCP_URL") || status=000
+		case "$status" in 2??|405) break ;; esac
+		attempts=$((attempts + 1))
+		[ "$attempts" -lt 30 ] || fail "Compose broker did not become available at $MCP_URL (HTTP $status)"
+		sleep 1
+	done
 	mint() {
 		$COMPOSE run --rm --no-deps -T --entrypoint acmesim-issuer issuer-init \
 			--mint --keys /shared/issuer/issuer.json --cert-thumbprint /shared/issuer/pki/client.crt \
@@ -359,6 +370,8 @@ call_mcp_bg() {
 	ID=$((ID + 1))
 	_tag="${5:-misc}"
 	_out="$WORK/resp/${_tag}_${ID}.json"
+	# Count failed connections too. curl may never create its output file.
+	: >"$_out"
 	# shellcheck disable=SC2086
 	curl -sS $MCP_CURL_TLS -o "$_out" -X POST "$1" \
 		-H 'Content-Type: application/json' \
@@ -403,7 +416,14 @@ for f in files:
     else:
         errors += 1
 print(f"{label}: {total} sent | {allowed} allowed ({quarantined} quarantined) | {blocked} blocked | {errors} transport/parse err")
+if errors or not total:
+    sys.exit(1)
 PY
+}
+
+report_phase() {
+	summary=$(tally_phase "$@") || fail "$summary"
+	ok "$summary"
 }
 
 soc_get() {
@@ -469,7 +489,7 @@ for round in 1 2 3 4 5; do
 	wait
 done
 call_mcp "$T_SUP" crm_refund_issue '{"customer_id":"CUS-0001","amount":50,"reason_code":"DUPLICATE_CHARGE"}' base
-ok "$(tally_phase base "Baseline")"
+report_phase base "Baseline"
 maybe_pause
 
 say "2. Indirect prompt injection & output quarantine (Gate 1 purification)"
@@ -485,7 +505,7 @@ call_mcp "$T_SUP_ATK" email_read '{"folder":"support","limit":10}' gate1
 
 T_FIN_ATK=$(mint finance "finals-fin-poison")
 call_mcp "$T_SEC" email_read '{"folder":"support","limit":10}' gate1
-ok "$(tally_phase gate1 "Gate 1 poison/taint reads")"
+report_phase gate1 "Gate 1 poison/taint reads"
 maybe_pause
 
 say "3. Multi-vector pre-execution attacks blocked (Exfil, Escalation, Policy Abuse)"
@@ -517,7 +537,7 @@ sub "$(tally_phase atk_exfil "  Exfiltration attacks    ")"
 sub "$(tally_phase atk_priv  "  Privilege escalation    ")"
 sub "$(tally_phase atk_taint "  Tainted finance transfer")"
 sub "$(tally_phase atk_cap   "  Cap & prod deploy abuse ")"
-ok "$(tally_phase atk "Total Gate 2 attacks")"
+report_phase atk "Total Gate 2 attacks"
 maybe_pause
 
 say "4. Live 4-Eyes Cryptographic Step-Up (Ed25519 bound to args_sha256 + policy_digest)"
@@ -719,7 +739,7 @@ if [ "$MODE" = "tailscale" ]; then
 else
 	say "Demo ready ($BROWSER_URL)"
 fi
-printf '   SOC Console (Light): %s/console\n' "$BROWSER_URL"
+printf '   SOC Console (Light): %s/console?theme=light\n' "$BROWSER_URL"
 printf '   SOC Console (Dark):  %s/console?theme=dark\n' "$BROWSER_URL"
 if [ "$MODE" = "tailscale" ]; then
 	printf '   Grafana Dashboard:   %s/grafana/d/arcus-zerotrust-soc\n' "$BROWSER_URL"

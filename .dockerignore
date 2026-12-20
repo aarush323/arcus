@@ -1,6 +1,13 @@
 .git
 .github
 .DS_Store
+.env
+.env.*
+deploy/.env*
+deploy/demo.local.env
+.ruff_cache
+**/__pycache__
+.venv
 .golangci.yml
 *.md
 !THIRD_PARTY_LICENSES.md
@@ -10,7 +17,14 @@ assets
 bench/datasets
 bench/suites*
 bench/results*
-deploy/cache
+# Only the optional downloads listed in deploy/models.lock enter the build.
+deploy/cache/*
+!deploy/cache/classifier-bge-small-ft.tar.gz
+!deploy/cache/model.safetensors
+!deploy/cache/tokenizer.json
+!deploy/cache/config.json
+!deploy/cache/onnxruntime-mirror.zip
+docs
 ideas
 models/*
 !models/classifier
@@ -21,4 +35,5 @@ skills
 submission
 techspec
 train
+video
 writeup

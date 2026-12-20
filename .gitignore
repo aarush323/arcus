@@ -15,6 +15,7 @@ bench/results/raw/
 __pycache__/
 *.pyc
 .venv/
+.ruff_cache/
 # models fetched at docker build or by scripts (pinned in deploy/models.lock)
 /models/
 # local run output
@@ -25,10 +26,30 @@ __pycache__/
 deploy/cache/
 
 # Local build outputs
-/zt-policy
-/zt-verify
-/zt-bench
+/acmesim
+/acmesim-approver
+/acmesim-issuer
+/aws-demo
+/aws-hydrogen-swarm
 /broker
+/zt-bench
+/zt-calibrate
+/zt-casediag
+/zt-mlsmoke
+/zt-policy
+/zt-soc
+/zt-train
+/zt-verify
+/zt-witness
+
+# LaTeX intermediates (keep the source and final PDFs)
+*.aux
+*.synctex.gz
+*.toc
+*.fls
+*.fdb_latexmk
+docs/guides/*.out
+writeup/latex/*.out
 
 # Operator machines and local demo coordinates (never commit)
 .DS_Store

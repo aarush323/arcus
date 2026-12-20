@@ -1,5 +1,6 @@
 # ZeroTrust MCP Broker + AcmeSim Demo Stack (EVAL §4, PROXY D16, AUDIT D10)
-# Usage: docker compose -f deploy/docker-compose.yml up --build    (or: sh scripts/demo.sh)
+# Usage: docker compose -f deploy/docker-compose.yml up --build
+# For scripts/demo.sh --compose, include docker-compose.approver.yml as shown in deploy/README.md.
 #
 # Zero-trust deployment layout:
 # - Segmented internal-only networks (no default route / no internet egress):

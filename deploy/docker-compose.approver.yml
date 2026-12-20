@@ -8,7 +8,7 @@
 # - Enables zt-soc --enable-approver with approver-sign.key and --enable-policy-editor with policy.key (`demo-policy-k1`),
 #   allowing live DSSE Policy-as-Code Studio validation/signing/hot-reload via /var/lib/zt/policy/acme.yaml.
 # - Broker keeps its policy volume strictly read-only (`:ro`) and verifies Ed25519 DSSE signatures against `policy.pub`.
-# - Default deploy/docker-compose.yml stays deterministic (deny-all approver, read-only SOC) for CI smoke and automated demo.sh.
+# - Default deploy/docker-compose.yml stays deterministic (deny-all approver, read-only SOC) for CI smoke tests. The scripted four-eyes demo needs this override.
 
 services:
   broker:

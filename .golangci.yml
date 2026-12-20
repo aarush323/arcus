@@ -4,7 +4,7 @@ version: "2"
 # The enabled set is the subset that found real bugs here: unchecked errors, unclosed response bodies, requests
 # without a context, unused/ineffective assignments, and gosec's hard-coded-credential and weak-crypto rules. The
 # rest of the original set is kept below, commented out, so we re-enable incrementally when the tree is clean
-# enough that a style finding is worth reading. See the "CI and engineering hygiene" item in TODO.md.
+# enough that a style finding is worth reading. See the "CI and engineering hygiene" item in docs/project/TODO.md.
 run:
   timeout: 5m
   tests: true

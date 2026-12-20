@@ -20,12 +20,12 @@ You put the user's MCP agents behind Arcus with the real binaries in this reposi
 ## Step 1: run the demo first
 
 ```bash
-docker compose -f deploy/docker-compose.yml up --build
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml up -d --build
 sh scripts/demo.sh --compose
 ```
 
 Compose publishes TLS on `127.0.0.1:8080` (gateway), `:8090` (console), and `:9090` (admin). The script drives the
-scenario and prints the console URL. `docker compose -f deploy/docker-compose.yml down -v` removes the stack and its
+scenario and prints the console URL. `docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml down -v` removes the stack and its
 volumes. A remote demo needs `ZT_PUBLIC_IP` in `deploy/demo.local.env` (see `deploy/demo.local.env.example`).
 
 ## Step 2: put real agents behind it

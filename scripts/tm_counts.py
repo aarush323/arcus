@@ -61,9 +61,10 @@ CLAIMS = [
     (re.compile(r"^\|\s*not built\s*\|\s*(\d+)\s*\|$"), ("not built",)),
 ]
 
-# The docs that quote the totals: the repository root, the write-up, the specs, submission docs/specs and the SOC console
+# Check the root, guides and project notes, write-up, specs, submission docs/specs and the SOC console
 # (its tiles are static HTML, so a stale number there ships to the demo).
-CLAIM_DIRS = ((ROOT, "*.md"), (ROOT / "writeup", "*.md"), (ROOT / "techspec", "*.md"),
+CLAIM_DIRS = ((ROOT, "*.md"), (ROOT / "docs", "**/*.md"),
+              (ROOT / "writeup", "*.md"), (ROOT / "techspec", "*.md"),
               (ROOT / "submission", "*.md"), (ROOT / "submission" / "docs", "*.md"),
               (ROOT / "submission" / "specs", "*.md"), (ROOT / "soc" / "web", "*.md"),
               (ROOT / "soc" / "web", "*.html"))

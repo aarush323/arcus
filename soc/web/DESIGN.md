@@ -1,38 +1,27 @@
-# SOC console: design system
+# Arcus SOC console
 
-The console is an operations tool first. It reads like an enterprise security console: dense, precise, quiet until
-something is wrong. Colour carries meaning; everything else is neutral.
+## Read a decision
 
-## Principles
-1. **Data before decoration.** No gradient text, no glow, no decorative illustration. Depth comes from elevation
-   (surface steps, 1 px borders, soft shadows), not from effects.
-2. **One accent.** Cobalt marks interaction only (active tab, focus, links). Decision colours mark decisions only.
-3. **Every number has a unit, a condition and a source.** The Assurance view cites the result file for each figure.
-4. **Plain words.** Labels name the thing an operator acts on ("Blocked", "Chain verified to #571"), not a slogan.
+**Overview & flow** starts on the newest tool call. The counters filter the shared event log or open the related telemetry and integrity pages. The full log preserves the search, decision filter and pause state. A paused log keeps its current rows while new records arrive.
 
-## Tokens
-| Token | Dark | Light | Use |
-|---|---|---|---|
-| `--bg` | `#0b0e13` | `#f5f6f8` | page |
-| `--s1` | `#11151c` | `#ffffff` | panel |
-| `--s2` | `#161b24` | `#f8f9fb` | panel header band, table head, wells |
-| `--s3` | `#1d2430` | `#eef1f5` | hover, selected row |
-| `--line` | `#232b38` | `#e2e6ec` | borders, rules |
-| `--fg` | `#e8ecf2` | `#0e1520` | primary text, numbers |
-| `--fg2` | `#aeb7c4` | `#3c4655` | body text |
-| `--fg3` | `#7a8596` | `#6b7686` | labels, captions |
-| `--accent` | `#4d7cff` | `#2f5fe8` | interaction only |
-| `--allow` | `#2bb387` | `#178a64` | ALLOW |
-| `--monitor` | `#e0a336` | `#b77a0e` | ALLOW WITH MONITORING |
-| `--stepup` | `#7c7ff7` | `#5557dd` | STEP-UP VALIDATION |
-| `--block` | `#ef5a5f` | `#d23b41` | BLOCK, tamper, failure |
+**Trace** pins a record by sequence number. A stage opens its explanation, recorded status, duration when available and supporting evidence. **Inspect record** opens the corresponding forensic tab. **Replay path** highlights recorded stages in order without sending another request. **Follow latest** releases the pin.
 
-Elevation: L0 page; L1 panel = `--s1` + 1 px `--line` + `0 1px 2px rgb(0 0 0 / .25), 0 12px 32px -20px rgb(0 0 0 / .6)`;
-L2 drawer = `--s1` + 1 px `--line` + `0 32px 80px -24px rgb(0 0 0 / .7)`.
+| Group | Direction | Stages |
+|---|---|---|
+| Gate 2 | Agent to tool | Identity, schema, input scan, policy, decision, optional approval |
+| Gate 1 | Tool to agent | Tool call, output scan, delivery |
+| Evidence | Session and signed log | Trust, audit chain, witness |
 
-Type: Mona Sans (UI, SIL OFL 1.1) and JetBrains Mono (data, SIL OFL 1.1), served from the binary.
-Scale: 11 / 12 / 13 (base) / 15 / 20 / 28 / 40 px. Numbers use tabular figures. Radius: 6 (controls) / 10 (panels).
-Spacing: 4 px grid.
+The numbering follows the broker's gate names. A request reaches Gate 2 first. A refusal skips execution and the response checks. A tool can run successfully and still have its response sanitized or withheld. A step-up can end in a refusal. Keep these distinctions in the overview and the inspector.
 
-Motion: 150–250 ms colour and opacity fades; new feed rows tint once. Everything stops under
-`prefers-reduced-motion`.
+## Evidence and presentation
+
+- The trace and record inspector share `traceModel` in `console.html`. Use signed record fields for call outcomes and the verifier snapshot for audit and witness coverage. A zero duration alone cannot establish an outcome.
+- Show **Unknown** when evidence is missing and **Skipped** for work ruled out by the recorded refusal. Label record-wide signals and redactions as such.
+- The default theme is dark. `?theme=light` and `?theme=dark` override the saved preference. `?present=1` hides navigation for a presentation. The display button restores it.
+- Blue marks interactive controls and the selected stage. Green means allowed or verified, amber indicates monitoring or sanitization, purple indicates step-up, and red flags a refusal or failure. Every stage also carries a text label.
+- Mona Sans and JetBrains Mono ship in the embedded assets. Keep the palette in the CSS custom properties at the start of the console. Use tabular figures, explicit units and UTC times.
+
+## Regression checks
+
+On the [local demo](../../deploy/README.md#run-the-demo), trace a sanitized email read, a refused external send and both outcomes of a step-up. Inspect each stage, pause and search the log, replay a call, then resume following the newest call. Verify that a refresh cannot replace a pinned record. Check both themes, presentation mode, keyboard navigation and narrow screens. Tables may scroll inside their panels.

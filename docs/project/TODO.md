@@ -1,6 +1,6 @@
 # TODO — everything left, in priority order
 
-> **18 December 2026:** The competition is over (ZeroTrust AI finals, ₹3 lakh). Open items below are engineering follow-ups. The December submission checklist (public repo, video, pinned SHA) is historical. Public entry point: [`README.md`](README.md).
+> **18 December 2026:** The competition is over (ZeroTrust AI finals, ₹3 lakh). Open items below are engineering follow-ups. The December submission checklist (public repo, video, pinned SHA) is historical. Public entry point: [`README.md`](../../README.md).
 
 Companion to [`HANDOFF.md`](HANDOFF.md). Work top-down; each item says where to start and how to prove it is done.
 The rule from `ideas/TRACKER.md` still applies: **a change ships only if it does not make detection, false blocks or

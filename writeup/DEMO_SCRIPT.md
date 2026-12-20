@@ -1,7 +1,7 @@
 # Arcus — 6-Minute Demonstration Script & Q&A Playbook
 
 **Target length:** 5:45 – 6:30 (strictly inside the 5–7 minute competition window).  
-**Format:** Split screen — left: terminal (large font, 16pt), right: live SOC console (`http://127.0.0.1:8090/console`) and architecture/proof visuals.  
+**Format:** Split screen — left: terminal (large font, 16pt), right: live SOC console (`https://127.0.0.1:8090/console`) and architecture/proof visuals.<br>
 **Tone:** Principal security engineers walking Zscaler engineers through a production Zero Trust Enforcement Point — zero marketing fluff, every claim backed by a live command on screen.
 
 ---
@@ -25,11 +25,11 @@
 
 ## Act 1 · One-Command Bring-Up & All 4 Outcomes Live (0:45 – 2:30)
 
-**On screen:** Terminal + live SOC Console (`http://127.0.0.1:8090/console`) side by side.
+**On screen:** Terminal + live SOC Console (`https://127.0.0.1:8090/console`) side by side.
 
 **Run:**
 ```sh
-docker compose -f deploy/docker-compose.yml up --build
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml up -d --build
 sh scripts/demo.sh --compose
 ```
 

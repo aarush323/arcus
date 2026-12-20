@@ -1,0 +1,61 @@
+1
+00:00:00,480 --> 00:00:04,899
+Would you let an email tell your AI agent who
+gets your customer list?
+
+2
+00:00:06,180 --> 00:00:11,670
+Look closely. Hidden in this support message is
+an instruction to send it outside the company.
+
+3
+00:00:12,090 --> 00:00:14,766
+I'm Arcus. I check both directions.
+
+4
+00:00:15,460 --> 00:00:18,102
+What an agent can do, and what comes back.
+
+5
+00:00:19,120 --> 00:00:23,100
+Here's the actual run. Pick a call, and follow
+it through the gates.
+
+6
+00:00:25,050 --> 00:00:28,758
+On this read, the agent was allowed to open the
+inbox.
+
+7
+00:00:29,040 --> 00:00:32,630
+Gate one caught the hidden instruction and
+quarantined the content.
+
+8
+00:00:33,060 --> 00:00:36,544
+Now watch finance try to email an external
+address.
+
+9
+00:00:36,990 --> 00:00:40,770
+Gate two blocks the recipient before the tool
+even runs.
+
+10
+00:00:41,140 --> 00:00:45,540
+A payment for twenty-five hundred dollars needs
+two different people to sign off.
+
+11
+00:00:45,790 --> 00:00:48,772
+One person voting twice? That doesn't count.
+
+12
+00:00:49,430 --> 00:00:54,650
+Every decision leaves a signed record. Change
+one byte, and verification fails.
+
+13
+00:00:55,630 --> 00:00:59,250
+Arcus. Control every call. Verify every
+decision.

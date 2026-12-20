@@ -1,0 +1,30 @@
+Local test run for the two-minute Arcus demo
+go version go1.27.5 darwin/arm64
+
+$ go test -race -count=1 -v ./internal/policy -run '^TestLiveReloadUnderLoad$'
+=== RUN   TestLiveReloadUnderLoad
+    loader_test.go:498: LiveReloadUnderLoad: 64 workers, 100 reloads, 592568 evals, 0 mixed, p50=51.805292ms, p99=68.847792ms (race=true)
+--- PASS: TestLiveReloadUnderLoad (5.72s)
+PASS
+ok  	github.com/aarush323/zscalerthon/internal/policy	7.076s
+
+$ go test -count=1 -v ./internal/audit -run '^TestTamperSuiteD9$'
+--- PASS: TestTamperSuiteD9 (6.45s)
+    --- PASS: TestTamperSuiteD9/01_clean_250_records_with_checkpoints_and_anchor (1.01s)
+    --- PASS: TestTamperSuiteD9/02_edit_decision_line_14_MODIFIED_cascade_236 (0.91s)
+    --- PASS: TestTamperSuiteD9/03_reorder_keys_and_whitespace_OK_proves_JCS (0.17s)
+    --- PASS: TestTamperSuiteD9/04_duplicate_key_on_line_14_MODIFIED (0.18s)
+    --- PASS: TestTamperSuiteD9/05_invalid_utf8_and_reversed_surrogate_rejected_at_write_and_verify (0.08s)
+    --- PASS: TestTamperSuiteD9/06_splice_forged_record_between_14_and_15_INSERTED (0.19s)
+    --- PASS: TestTamperSuiteD9/07_duplicate_line_14_verbatim_INSERTED (0.19s)
+    --- PASS: TestTamperSuiteD9/08_delete_line_14_DELETED_GAP (0.18s)
+    --- PASS: TestTamperSuiteD9/09_swap_lines_14_and_15_REORDERED (0.17s)
+    --- PASS: TestTamperSuiteD9/10_delete_last_20_lines_TRUNCATED (0.83s)
+    --- PASS: TestTamperSuiteD9/11_rechain_entire_log_checkpoint_untouched_BAD_CHECKPOINT (0.34s)
+    --- PASS: TestTamperSuiteD9/12_rechain_and_forge_checkpoint_with_attacker_key_BAD_SIGNATURE (0.38s)
+    --- PASS: TestTamperSuiteD9/13_rechain_and_resign_with_stolen_broker_key_FULL_REWRITE_SUSPECTED (0.39s)
+    --- PASS: TestTamperSuiteD9/14_rollback_local_log_and_checkpoints_vs_anchor_TRUNCATED (0.74s)
+    --- PASS: TestTamperSuiteD9/15_partial_tail_verify_and_broker_crash_recovery (0.14s)
+    --- PASS: TestTamperSuiteD9/16_multi_segment_rotation_and_tamper_in_segment_1 (0.53s)
+PASS
+ok  	github.com/aarush323/zscalerthon/internal/audit	6.775s

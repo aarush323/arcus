@@ -7,7 +7,7 @@ ZT_BENCH_MODELS ?= models
 ZT_BENCH_ARTEFACTS ?= deploy/artefacts/detect
 BENCH_STACK = --models-dir $(ZT_BENCH_MODELS) --ort-lib-dir $(ZT_BENCH_MODELS)/lib --artefacts-dir $(ZT_BENCH_ARTEFACTS)
 
-.PHONY: all fmt fmt-check vet test race lint vuln arch check tools docker-smoke suites bench bench-public bench-ablate bench-perf bench-benign-real gates docker-broker tm-counts
+.PHONY: all fmt fmt-check vet test race lint vuln arch check tools docker-smoke suites bench bench-all bench-public bench-ablate bench-perf bench-benign-real gates docker-broker tm-counts
 
 all: check
 
@@ -40,15 +40,13 @@ vuln:
 arch:
 	$(GO) test ./internal/archcheck/ -run TestRepositoryFollowsTheRules
 
-check:
-	@unformatted="$$(gofmt -l $(GOFILES))"; if [ -n "$$unformatted" ]; then echo "not gofmt'd:"; echo "$$unformatted"; exit 1; fi
+check: fmt-check
 	$(GO) vet ./...
 	$(GO) test -race ./...
 	python3 -B scripts/tm_counts.py --selftest
 	python3 -B scripts/tm_counts.py --check
 
-docker-smoke:
-	docker build -f deploy/Dockerfile.broker -t zt-broker:dev .
+docker-smoke: docker-broker
 
 docker-broker:
 	docker build -f deploy/Dockerfile.broker -t zt-broker:dev .

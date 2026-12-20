@@ -4,34 +4,44 @@ This directory builds the broker image (`Dockerfile.broker`), the SOC dashboard 
 
 ## Run the demo
 
-From the repository root, start the stack, then run the scripted scenario against it:
+The scripted demo needs the approver override for its two-person approval step. This grants the SOC access to demo signing keys and enables policy editing. The base configuration keeps the SOC read-only and denies step-ups. Run these commands from the repository root.
 
 ```sh
-docker compose -f deploy/docker-compose.yml up --build
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml up -d --build
 sh scripts/demo.sh --compose
 ```
 
 `scripts/demo.sh` does not build the images. With `ZT_PUBLIC_IP` unset it talks to this Compose stack. Copy `deploy/demo.local.env.example` to `deploy/demo.local.env` and set `ZT_PUBLIC_IP` when the same script should target a remote broker (`--tailscale`). Stop and delete volumes with:
 
 ```sh
-docker compose -f deploy/docker-compose.yml down -v
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml down -v
 ```
+
+### Open the current console
+
+Use [the local console](https://127.0.0.1:8090/console?theme=dark) with the host port selected by `ZT_SOC_PORT`. This stack uses its own demo CA. For HTTP Basic authentication use `arcus` as the username and the stack's SOC token as the password. On macOS, this copies the password to the clipboard without printing it. Run it in the same Compose environment as the demo.
+
+```sh
+docker compose -f deploy/docker-compose.yml cp soc:/var/lib/zt/soc-keys/soc.token - | tar -xO -f - | tr -d '\r\n' | pbcopy
+```
+
+Clear the clipboard after signing in. Open **Overview & flow**, filter on **Quarantined** and select **Trace** on an email read. Use **Follow latest** to return to the stream.
 
 ## Services
 
 | Service | Image | Role |
 |---|---|---|
-| `issuer-init` | `Dockerfile.sim` | one-shot: creates the test issuer key and JWKS (`issuer.json`, `jwks.json`), the audit signing keypair (`audit.key`, `audit.pub`), the witness keypair (`witness.key`, `witness.pub`) and sample tokens (`finance.token`, `hr.token`) in the `zt_keys` volume, sets the key modes the broker accepts, prepares the witness volume, then exits |
+| `issuer-init` | `Dockerfile.sim` | one-shot: creates the test issuer key and JWKS (`issuer.json`, `jwks.json`), the audit signing keypair (`audit.key`, `audit.pub`), the witness keypair (`witness.key`, `witness.pub`) and sample tokens (`finance.token`, `hr.token`) in separate key volumes, sets the key modes the broker accepts, prepares the witness volume, then exits |
 | `acmesim` | `Dockerfile.sim` | simulated Acme Global MCP tool server, `:9000/mcp`, 26 tools, side-effect ledger at `/var/lib/acmesim/effects.jsonl`. It loads `deploy/demo-inject.json`, which plants one prompt injection in support-inbox message `MSG-003-0004`; remove the `--inject` lines in the compose file for clean data |
 | `approver` | `Dockerfile.sim` | step-up approver stub, `:9001/approve`, mode `deny-all` |
 | `broker` | `Dockerfile.broker` | the broker: MCP on `:8080/mcp`, admin `/readyz` and `/metrics` on `:9090`; limited to 4 vCPU and 8 GB. Its root filesystem is read-only, with tmpfs on `/tmp` and `/run`; the audit, quarantine and anchor volumes are its only writable paths. It refuses to start if a key file is group- or world-readable (TM-41 S2) |
 | `zt-witness` | `Dockerfile.witness` | offline witness sidecar (AUDIT D4): its own container, UID 65533 and Ed25519 key. It verifies each of the broker's signed checkpoints (C2SP + RFC 6962 consistency proof) and appends a cosignature to its own state file on the `zt_witness` volume. A rollback or a split view is rejected. The socket is mode `0660`, reachable only by the broker's group |
-| `soc` | `Dockerfile.soc` | read-only SOC dashboard on `:8090`; mounts the audit volume and the keys read-only and reads `http://broker:9090/metrics` |
+| `soc` | `Dockerfile.soc` | SOC dashboard on `:8090`, reads `https://broker:9090/metrics` over mTLS. The approver override also enables signed approvals and policy edits |
 | `edge` | `alpine/socat:1.8.0.3` | TCP relay that publishes the broker and the SOC on the host's loopback interface (see below) |
 
 ## Network layout
 
-All services except `edge` are attached only to `zt_internal`, a Docker network with `internal: true`. Docker gives such a network no default route, so the broker, the tool server, the approver and the SOC cannot reach the internet. Docker also does not publish ports from an internal-only network, so host access goes through `edge`, which is attached to both `zt_internal` and `zt_edge` (an ordinary bridge) and forwards:
+The broker uses three internal networks. It reaches the SOC and edge relay on `zt_ingress`, AcmeSim on `zt_upstream`, and the standalone approver on `zt_approval`. Only `edge` also joins the external-facing bridge. It forwards encrypted traffic from these loopback ports.
 
 | Host address | Target | Variable | Default |
 |---|---|---|---|
@@ -42,10 +52,11 @@ All services except `edge` are attached only to `zt_internal`, a Docker network 
 The three host ports are the only published ports, and each reads its variable from the environment of the `docker compose` command, so a second stack can run beside one that holds the defaults:
 
 ```sh
-ZT_EDGE_PORT=18080 ZT_ADMIN_PORT=19090 ZT_SOC_PORT=18090 docker compose -f deploy/docker-compose.yml up -d
+export COMPOSE_PROJECT_NAME=arcus-demo ZT_EDGE_PORT=18080 ZT_ADMIN_PORT=19090 ZT_SOC_PORT=18090
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml up -d
 ```
 
-`scripts/demo.sh --compose` calls the published gateway with the demo CA and client certificate. Set `ZT_EDGE_PORT`, `ZT_ADMIN_PORT`, and `ZT_SOC_PORT` in the environment of the `docker compose` command when the defaults are taken.
+`scripts/demo.sh --compose` calls the published gateway with the demo CA and client certificate. Run the demo and cleanup commands in the same shell so they target the same project and ports.
 
 The alternative was to attach the broker itself to a non-internal network; that gives the broker a route out. With the relay, the only container with a route out runs socat as an unprivileged user with a read-only filesystem and no capabilities. The broker dials only `ZT_UPSTREAM_URL` and `ZT_APPROVER_URL`. The ports are bound to 127.0.0.1, so they are not reachable from other machines.
 
@@ -75,7 +86,7 @@ curl -sS --cacert /tmp/arcus-demo-tls/ca.crt --cert /tmp/arcus-demo-tls/client.c
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ledger_query","arguments":{"query":"Northwind","range_days":90,"limit":5},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
 ```
 
-A refused call returns `isError: true` with the verdict in `result._meta["io.zerotrust/verdict"]`. `acmesim-issuer --variant` mints attack tokens (`expired`, `wrong_audience`, `wrong_typ`, `alg_none`, `hs256_public_key`, `unknown_kid`, `missing_sub`, `unknown_agent`). The finance agent has a `time_window` with `outside_action: STEP_UP`; outside it calls need step-up approval, which this stack's approver denies. The demo stack's finance window covers the whole day so the demos run at any hour.
+A refused call returns `isError: true` with the verdict in `result._meta["io.zerotrust/verdict"]`. `acmesim-issuer --variant` mints attack tokens (`expired`, `wrong_audience`, `wrong_typ`, `alg_none`, `hs256_public_key`, `unknown_kid`, `missing_sub`, `unknown_agent`). The finance agent has a `time_window` with `outside_action: STEP_UP`; outside it calls need step-up approval, which this stack's approver denies. The finance window spans nearly the whole day. HR requests outside 07:00–20:00 UTC require approval, so the scripted baseline may pause and report policy blocks.
 
 ## Verify the audit chain
 
@@ -99,7 +110,7 @@ Without the last two flags it checks the local chain and checkpoints only, and a
 ## Stop
 
 ```sh
-docker compose -f deploy/docker-compose.yml down -v    # -v also deletes the keys, audit log and quarantine volumes
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml down -v    # -v also deletes the keys, audit log and quarantine volumes
 ```
 
 ## Build single images

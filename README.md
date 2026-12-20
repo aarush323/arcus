@@ -7,8 +7,12 @@
     </picture>
   </a>
   <br>
-  The inline Zero-Trust security gateway for enterprise AI agents.
+  A zero-trust gateway for AI agents
 </h1>
+
+<p align="center">
+  <strong>Winner of Techfest ZeroTrust AI 2026</strong> · IIT Bombay × Zscaler
+</p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-18181b?style=flat&amp;labelColor=3f3f46" alt="License: MIT"></a>
@@ -17,16 +21,12 @@
   <a href="techspec/THREAT_MODEL.md"><img src="https://img.shields.io/badge/Controls-143%20%2F%20145-16a34a?style=flat&amp;labelColor=3f3f46" alt="Controls: 143 / 145"></a>
   <a href="writeup/BRONZE_PROOF.md"><img src="https://img.shields.io/badge/Bronze%20Gate-PASS-16a34a?style=flat&amp;labelColor=3f3f46" alt="Bronze Gate: PASS"></a>
   <a href="writeup/EVAL_REPORT.pdf"><img src="https://img.shields.io/badge/Attack%20Success-0.0%25-16a34a?style=flat&amp;labelColor=3f3f46" alt="Attack Success: 0.0%"></a>
-  <a href="#team--licence"><img src="https://img.shields.io/badge/Zscaler%20ZeroTrust%20AI-Winner%20%C2%B7%20%E2%82%B93%20lakh-16a34a?style=flat&amp;labelColor=3f3f46" alt="Zscaler ZeroTrust AI winner, ₹3 lakh"></a>
 </p>
 
-**Secure enterprise AI agents without trusting the model to police itself.** Arcus is a single static Go + CGo ONNX gateway that sits inline between AI agents and Model Context Protocol (MCP) tool servers, inspecting every call in both directions through two independent gates — stopping indirect prompt injection, data exfiltration, privilege escalation, and tool supply-chain rug pulls in milliseconds on CPU-only infrastructure.
-
-> [!NOTE]
-> **Winner — Techfest IIT Bombay × Zscaler, ZeroTrust AI** (18 December 2026). Team `Dear_basketball` (PICT, Pune) won the finals and the ₹3 lakh prize with Arcus.
+Arcus sits between AI agents and Model Context Protocol (MCP) tool servers. It checks whether an agent can perform an action before the tool runs, then scans the reply for hidden instructions before it reaches the agent. The gateway runs in Go and uses ONNX Runtime for local CPU inference.
 
 > [!TIP]
-> **Quick links:** [Live Demo](#demo) · [How It Works](#how-it-works) · [Benchmarks](#benchmarks) · [Bonus Capabilities](#bonus-capabilities) · [Quickstart](#quickstart)
+> **Quick links:** [Two-minute demo](assets/demo/arcus-full.mp4) · [60-second film](assets/demo/arcus.mp4) · [Live Demo](#demo) · [How It Works](#how-it-works) · [Benchmarks](#benchmarks) · [Bonus Capabilities](#bonus-capabilities) · [Quickstart](#quickstart)
 
 <br>
 
@@ -49,14 +49,26 @@ Every MCP `tools/call` traverses **two independent enforcement gates** inside an
 Every call receives one of four explicit verdicts — **`ALLOW`**, **`ALLOW_WITH_MONITORING`**, **`STEP_UP_VALIDATION`** (Ed25519-signed, field-bound, single-use human approval receipts over mTLS in normal mode; unsigned boolean approver schema when running against the organizer-provided Sentinel Sandbox contract), or **`BLOCK`** (recoverable plain-English explanation + remediation returned to the agent so benign work self-corrects).
 
 > [!NOTE]
-> **Scope note:** The [Sentinel Sandbox](ISSUES.md#c-sentinel-sandbox--organizer-provided-constraints--observations-snt-) harness used by `sentinel check` is organizer-provided (Python v1.1.0); Arcus implements a Go broker adapter for its wire contract (`cmd/broker/sentinel.go`, `internal/sandbox/`) alongside Arcus's full zero-trust production/compose deployment (`deploy/docker-compose.yml`, enforced with `ZT_STRICT_MODE=true`, mTLS, split key volumes, and segmented networks).
+> **Scope note:** The [Sentinel Sandbox](docs/project/ISSUES.md#c-sentinel-sandbox--organizer-provided-constraints--observations-snt-) harness used by `sentinel check` is organizer-provided (Python v1.1.0); Arcus implements a Go broker adapter for its wire contract (`cmd/broker/sentinel.go`, `internal/sandbox/`) alongside Arcus's full zero-trust production/compose deployment (`deploy/docker-compose.yml`, enforced with `ZT_STRICT_MODE=true`, mTLS, split key volumes, and segmented networks).
 
 <br>
 
 <a id="demo"></a>
+## Live demo & SOC console
+
+[![Arcus console showing the output scan for a quarantined email](soc/web/assets/console.jpg)](assets/demo/arcus-full.mp4)
+
+**[Watch the two-minute demo](assets/demo/arcus-full.mp4)** · [English captions](assets/demo/arcus-full.srt) · [60-second cut](assets/demo/arcus.mp4) · [Short cut captions](assets/demo/arcus.srt)
+
+Jump to **00:28** for the local console, **01:11** for the audit tampering test or **01:21** for why we chose Go. The last section shows how Arcus limits simultaneous scans per agent and applies signed policy updates under load.
+
+[Local test results](video/production/test-run.txt) · [Run the Docker demo](deploy/README.md#run-the-demo) · [Production notes](video/README.md)
+
+The film follows a simulated support email through a real local broker and SOC console. In **Overview & flow**, choose **Quarantined** and select **Trace** beside an email read. Select any stage for its purpose and recorded evidence. **Replay path** walks the recorded stages. **Inspect record** opens the underlying inputs, response, timings and integrity details. **Follow latest** resumes live updates.
+
 <a id="aws-live-demo"></a>
 
-## Live demo & SOC console
+### Earlier AWS demonstration
 
 Deployed live on AWS EC2 (`c7i.2xlarge`, `ap-southeast-2`) with Caddy Let's Encrypt HTTPS, strict mTLS + RFC 8705 `cnf`-bound JWTs across two upstream MCP servers (`/mcp/core` and `/mcp/hr`), and the live-session SOC console (`0 → N` real-time SSE view without mutating the audit chain). See [`deploy/AWS_DEPLOYMENT.md`](deploy/AWS_DEPLOYMENT.md) for the exact AWS playbook.
 
@@ -98,8 +110,8 @@ Deployed live on AWS EC2 (`c7i.2xlarge`, `ap-southeast-2`) with Caddy Let's Encr
 Measured directly on AWS EC2 (`ap-southeast-2`, loopback mTLS to eliminate WAN RTT) across all 5 policy roles and both `/mcp/core` & `/mcp/hr` with full ONNX detection and Ed25519 witness signing enabled:
 
 <p align="center">
-  <a href="assets/aws-live/aws-latency-concurrency.png">
-    <img src="assets/aws-live/aws-latency-concurrency.png" width="100%" alt="Arcus live AWS EC2 latency saturation ramp (25 to 100 req/s) and simultaneous concurrency sweep (10 to 200 workers).">
+  <a href="soc/web/assets/aws-latency-concurrency.png">
+    <img src="soc/web/assets/aws-latency-concurrency.png" width="100%" alt="Arcus live AWS EC2 latency saturation ramp (25 to 100 req/s) and simultaneous concurrency sweep (10 to 200 workers).">
   </a>
 </p>
 
@@ -157,10 +169,12 @@ Run the full stack on your machine. You need Docker with Compose v2, `curl`, and
 ### 1. Start the stack
 
 ```bash
-docker compose -f deploy/docker-compose.yml up --build
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml up -d --build
 ```
 
-This builds the offline Go + ONNX broker, the simulated enterprise MCP server (26 tools), the step-up approver, the isolated `zt-witness` sidecar, and the SOC console. The first build downloads Go modules, ONNX Runtime, and the models pinned in `deploy/models.lock`. For an air-gapped build, place `classifier-bge-small-ft.tar.gz` in `deploy/cache/` (see `deploy/fetch-models.sh`).
+This builds the offline Go + ONNX broker, the simulated enterprise MCP server (26 tools), the step-up approver, the isolated `zt-witness` sidecar, and the SOC console. The first build downloads Go modules, ONNX Runtime, and the models pinned in `deploy/models.lock`. To reuse a downloaded classifier, place `classifier-bge-small-ft.tar.gz` in `deploy/cache/`. Docker still needs any missing dependencies.
+
+The demo uses the approver override for the two-person approval step. It also enables policy editing and gives the SOC access to demo signing keys. Use the base Compose file alone for a read-only SOC that denies step-ups.
 
 The edge relay publishes TLS on loopback only. Trust the demo CA from the issuer volume before a browser session (`deploy/README.md` shows the `curl` form).
 
@@ -173,23 +187,24 @@ The edge relay publishes TLS on loopback only. Trust the demo CA from the issuer
 <details>
 <summary>Custom ports, offline model cache, and cleanup</summary>
 
-Override host ports to run beside an existing stack:
+To run beside another stack, choose a separate project name and ports. Keep these variables set in the shell that runs the demo and cleanup commands.
 
 ```bash
-ZT_EDGE_PORT=18080 ZT_ADMIN_PORT=19090 ZT_SOC_PORT=18090 docker compose -f deploy/docker-compose.yml up --build
+export COMPOSE_PROJECT_NAME=arcus-demo ZT_EDGE_PORT=18080 ZT_ADMIN_PORT=19090 ZT_SOC_PORT=18090
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml up -d --build
 ```
 
 Stop and wipe volumes:
 
 ```bash
-docker compose -f deploy/docker-compose.yml down -v
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml down -v
 ```
 
 </details>
 
 ### 2. Run the scripted scenario
 
-With the stack already up:
+Run this from the repository root after starting the stack. Outside 07:00–20:00 UTC, the HR policy requests approval, so some baseline calls can time out and be blocked.
 
 ```bash
 sh scripts/demo.sh --compose
@@ -217,7 +232,7 @@ docker compose -f deploy/docker-compose.yml exec broker /usr/local/bin/zt-verify
   --anchor /var/lib/zt/witness/anchor
 ```
 
-**Known demo nuance:** a flagged JSON field in `structuredContent` can be replaced with `[QUARANTINED ...]` while the full-text mirror in `content[0].text` stays below the per-leaf withhold threshold (per-channel thresholds are `TM-06` in [`TODO.md`](TODO.md)). Redaction-only OTP/PIN rules (`otp`, `code`, `pin`, `totp`, `mfa`) mask 4–8 digit codes in audit previews and logs (`Hit.RedactOnly`).
+**Known demo nuance:** a flagged JSON field in `structuredContent` can be replaced with `[QUARANTINED ...]` while the full-text mirror in `content[0].text` stays below the per-leaf withhold threshold (per-channel thresholds are `TM-06` in [`TODO.md`](docs/project/TODO.md)). Redaction-only OTP/PIN rules (`otp`, `code`, `pin`, `totp`, `mfa`) mask 4–8 digit codes in audit previews and logs (`Hit.RedactOnly`).
 
 <br>
 
@@ -298,10 +313,16 @@ Full reference: [`techspec/PROXY.md`](techspec/PROXY.md).
 | `cmd/zt-bench`, `cmd/zt-train`, `cmd/zt-mlsmoke`, `cmd/acmesim*` | Benchmarks, detector fitting, ONNX smoke tests, 26-tool AcmeSim |
 | `internal/` | `gateway`, `identity`, `policy`, `detect`, `analysis`, `decide`, `session`, `audit`, `quarantine`, `approve`, `upstream`, `sandbox`, `telemetry` |
 | `soc/` | SOC console server and web UI |
+| `sim/` | AcmeSim data, issuer, approver and MCP server |
+| `assets/` | Project logos, demo recordings and captions |
+| `video/` | 3D renderer, narration, sound and film edit |
 | `policy/` | Acme and Sentinel bundles, plus declarative policy tests |
 | `deploy/` | Distroless Dockerfiles, Compose stack, pinned `models.lock` |
 | `scripts/demo.sh` | Scripted local or remote demo |
 | `bench/`, `train/` | Evaluation harness, published result summaries, training scripts |
+| [`docs/guides/`](docs/guides/LEARN_ARCUS.md) | Architecture guide, [printable HTML](docs/guides/LEARN_ARCUS.html), [editable diagram](docs/guides/arcus-architecture.excalidraw) |
+| [`docs/project/`](docs/project/) | [Engineering backlog](docs/project/TODO.md), [handoff](docs/project/HANDOFF.md), [audit](docs/project/ZERO_TRUST_AUDIT.md) and [issue tracker](docs/project/ISSUES.md) |
+| [`research/`](research/README.md), [`ideas/`](ideas/README.md) | Research notes and design explorations |
 | `techspec/` | `ARCHITECTURE`, `THREAT_MODEL`, `PROXY`, `POLICY`, `DETECT`, `DECISIONS`, `AUDIT`, `EVAL`, `SOC` |
 | `writeup/` | Proposal, evaluation report, bronze proof, diagrams, demo pack |
 | `submission/` | Frozen competition package (video, PDFs, checksums) |
@@ -313,7 +334,8 @@ Full reference: [`techspec/PROXY.md`](techspec/PROXY.md).
 
 ## Team & Licence
 
-**Team `Dear_basketball`** (PICT, Pune) — winners of **Techfest IIT Bombay × Zscaler, ZeroTrust AI** (18 December 2026, ₹3 lakh):
+**Team `Dear_basketball`** · PICT, Pune
+
 **Aarush Oak** · **Prathamesh Kinagi** · **Aayush Kulkarni** · **Arnav Kulkarni**
 
 The Go module path is `github.com/aarush323/zscalerthon`. This GitHub repository is [`aarush323/arcus`](https://github.com/aarush323/arcus).

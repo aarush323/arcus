@@ -1,0 +1,133 @@
+1
+00:00:00,480 --> 00:00:04,899
+Would you let an email tell your AI agent who
+gets your customer list?
+
+2
+00:00:06,180 --> 00:00:11,670
+Look closely. Hidden in this support message is
+an instruction to send it outside the company.
+
+3
+00:00:12,090 --> 00:00:15,120
+I'm Arcus. I sit between agents and their MCP
+tools.
+
+4
+00:00:15,340 --> 00:00:18,139
+That gives me two chances to stop this attack.
+
+5
+00:00:19,080 --> 00:00:23,027
+On the way out, I check who's asking and what
+they're allowed to do.
+
+6
+00:00:23,730 --> 00:00:26,852
+On the way back, I inspect what the tool
+returns.
+
+7
+00:00:28,120 --> 00:00:33,167
+Let's follow two calls in the security console.
+Start with the support agent.
+
+8
+00:00:34,120 --> 00:00:38,269
+In call eighty-two, support has permission to
+read the inbox.
+
+9
+00:00:38,560 --> 00:00:41,327
+But the reply contains that hidden instruction.
+
+10
+00:00:41,620 --> 00:00:44,920
+I isolate the original and deliver a safe copy.
+
+11
+00:00:45,120 --> 00:00:48,704
+Now suppose an agent asks to send an email
+anyway.
+
+12
+00:00:49,720 --> 00:00:54,800
+In this separate call, finance picked an
+external recipient. The mail tool never runs.
+
+13
+00:00:55,120 --> 00:00:58,651
+A legitimate payment can still need a second
+pair of eyes.
+
+14
+00:00:59,570 --> 00:01:02,340
+Alice approves. Her second vote is rejected.
+
+15
+00:01:02,520 --> 00:01:04,808
+Bob approves. Now it can proceed.
+
+16
+00:01:05,090 --> 00:01:07,400
+A separate witness signs checkpoints.
+
+17
+00:01:07,920 --> 00:01:10,890
+Here, all one hundred and seventeen records
+verify.
+
+18
+00:01:11,100 --> 00:01:14,933
+Could someone rewrite that history? In a
+separate test, we tried.
+
+19
+00:01:15,820 --> 00:01:20,850
+We changed block to allow. The verifier
+pinpointed the edit on line fourteen.
+
+20
+00:01:21,140 --> 00:01:24,518
+We chose Go because many agents share one
+gateway.
+
+21
+00:01:25,570 --> 00:01:31,830
+Goroutines handle calls in parallel. A channel
+limits each agent to eight simultaneous
+classifier scans.
+
+22
+00:01:32,050 --> 00:01:34,826
+Go runs the rules and builds the embeddings.
+
+23
+00:01:35,300 --> 00:01:38,920
+A native library runs the classifier on the
+local CPU.
+
+24
+00:01:39,100 --> 00:01:42,764
+Now watch the payment limit change while
+requests are running.
+
+25
+00:01:43,240 --> 00:01:47,920
+Go lets us switch policies atomically. Each
+decision sees one complete version.
+
+26
+00:01:48,040 --> 00:01:51,400
+We ran sixty-four workers through a hundred
+signed updates.
+
+27
+00:01:51,560 --> 00:01:54,910
+Over half a million checks. Zero mixed
+decisions.
+
+28
+00:01:55,630 --> 00:01:59,250
+Arcus. Control every call. Verify every
+decision.

@@ -1,9 +1,9 @@
 # Arcus — Complete Architecture Guide for Beginners
 
 > **Read this first if you are new to cybersecurity and have never written Go.**
-> Companion visuals: open [`LEARN_ARCUS.html`](LEARN_ARCUS.html) in any browser (self-contained, printable).
+> Companion visuals: open [`LEARN_ARCUS.html`](LEARN_ARCUS.html) in any browser (printable, with diagrams from `writeup/`).
 > Editable diagram: [`arcus-architecture.excalidraw`](arcus-architecture.excalidraw) — drag it into <https://excalidraw.com>.
-> Official engineering diagrams: [`writeup/arcus-arch.drawio`](writeup/arcus-arch.drawio), [`writeup/arcus-arch.png`](writeup/arcus-arch.png), [`writeup/architecture-trust-boundaries.png`](writeup/architecture-trust-boundaries.png).
+> Official engineering diagrams: [`writeup/arcus-arch.drawio`](../../writeup/arcus-arch.drawio), [`writeup/arcus-arch.png`](../../writeup/arcus-arch.png), [`writeup/architecture-trust-boundaries.png`](../../writeup/architecture-trust-boundaries.png).
 > This file renders best in GitHub / VS Code / Typora (Mermaid). In MacDown the code blocks are still readable as text.
 
 ---
@@ -583,7 +583,7 @@ Covered in §11: definition hash changes mid-flight → tool disappears from `to
 ## 16. Try it / read next
 
 ```bash
-docker compose -f deploy/docker-compose.yml up --build
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml up -d --build
 sh scripts/demo.sh --compose          # scripted scenario against that stack
 # 50-agent scale mode (Nginx L4 + 4 ONNX workers + 64-record group commit):
 docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scale.yml up -d
@@ -596,6 +596,6 @@ sh scripts/demo.sh --tailscale --hydrogen
 # then open https://127.0.0.1:8090/console (or https://<ZT_SOC_DOMAIN>/console on AWS)
 ```
 
-Reading order in code: `cmd/broker/main.go` (wiring) → `internal/gateway/call.go` (pipeline) → `internal/decide/decide.go` (ladder) → `internal/detect/engine.go` + `response.go` (Gate 1) → `internal/policy/acme.yaml` side-by-side with `policy/acme.yaml` rules firing in the examples → `techspec/ARCHITECTURE.md`, `PROXY.md`, `DETECT.md`, `DECISIONS.md`, `AUDIT.md`.
+Reading order in code: `cmd/broker/main.go` (wiring) → `internal/gateway/call.go` (pipeline) → `internal/decide/decide.go` (ladder) → `internal/detect/engine.go` + `response.go` (Gate 1) → `internal/policy/eval.go` side-by-side with `policy/acme.yaml` rules firing in the examples → `techspec/ARCHITECTURE.md`, `PROXY.md`, `DETECT.md`, `DECISIONS.md`, `AUDIT.md`.
 
 **Glossary:** §1.4. **Threats:** `techspec/THREAT_MODEL.md` (145 controls, TM-01…). **Proofs:** `writeup/BRONZE_PROOF.md`, `bench/results/all-fixes/SUMMARY.md`.
