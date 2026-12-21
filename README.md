@@ -26,19 +26,19 @@
 Arcus sits between AI agents and Model Context Protocol (MCP) tool servers. It checks whether an agent can perform an action before the tool runs, then scans the reply for hidden instructions before it reaches the agent. The gateway runs in Go and uses ONNX Runtime for local CPU inference.
 
 > [!TIP]
-> **Quick links:** [Two-minute demo](assets/demo/arcus-full.mp4) · [60-second film](assets/demo/arcus.mp4) · [Live Demo](#demo) · [How It Works](#how-it-works) · [Benchmarks](#benchmarks) · [Bonus Capabilities](#bonus-capabilities) · [Quickstart](#quickstart)
+> **Quick links:** [Demo Video (YouTube)](https://youtu.be/jPyeh9O6WY4) · [Live Demo](#demo) · [How It Works](#how-it-works) · [Benchmarks](#benchmarks) · [Bonus Capabilities](#bonus-capabilities) · [Quickstart](#quickstart)
 
 <br>
 
 <a id="how-it-works"></a>
 
-## Two independent gates. Zero blind trust.
+## How it works
 
 ![Arcus architecture: deterministic gateway workflow separated from the CPU ONNX ML detection engine](writeup/arcus-arch.png)
 
 [Editable draw.io source](writeup/arcus-arch.drawio)
 
-Every MCP `tools/call` traverses **two independent enforcement gates** inside an offline, read-only distroless container (zero outbound internet egress):
+Each MCP `tools/call` passes through **two independent enforcement gates** inside an offline, read-only distroless container (no outbound internet egress):
 
 | Gate | Direction | What It Stops & Enforces |
 |---|---|---|
@@ -46,7 +46,7 @@ Every MCP `tools/call` traverses **two independent enforcement gates** inside an
 | **Gate 2 — Outbound Action Gate** | Agent → Tool Server | Verifies offline JWT/JWKS identity (`HTTP 401` on forged tokens), validates strict canonical JSON-RPC & pinned tool schemas, evaluates atomic least-privilege policy (`policy/acme.yaml`), and checks 222+ DLP rules, session taint, untrusted destination provenance, and cross-agent impersonation. |
 | **Evidence & Telemetry Plane** | Asynchronous / Sync Flush | Writes canonical RFC 8785 JSONL with hashed arguments (`fdatasync` before reply), links records in a SHA-256 chain co-signed by an isolated `zt-witness` Ed25519 sidecar, and streams live **OpenTelemetry** traces, **Prometheus** `/metrics`, and **OCSF** (`6003` / `2004`) security events. |
 
-Every call receives one of four explicit verdicts — **`ALLOW`**, **`ALLOW_WITH_MONITORING`**, **`STEP_UP_VALIDATION`** (Ed25519-signed, field-bound, single-use human approval receipts over mTLS in normal mode; unsigned boolean approver schema when running against the organizer-provided Sentinel Sandbox contract), or **`BLOCK`** (recoverable plain-English explanation + remediation returned to the agent so benign work self-corrects).
+Each call receives one of four verdicts: **`ALLOW`**, **`ALLOW_WITH_MONITORING`**, **`STEP_UP_VALIDATION`** (Ed25519-signed, field-bound, single-use human approval receipts over mTLS in normal mode; unsigned boolean approver schema when running against the organizer-provided Sentinel Sandbox contract), or **`BLOCK`** (returns a plain-English reason and remediation hint to the agent).
 
 > [!NOTE]
 > **Scope note:** The [Sentinel Sandbox](docs/project/ISSUES.md#c-sentinel-sandbox--organizer-provided-constraints--observations-snt-) harness used by `sentinel check` is organizer-provided (Python v1.1.0); Arcus implements a Go broker adapter for its wire contract (`cmd/broker/sentinel.go`, `internal/sandbox/`) alongside Arcus's full zero-trust production/compose deployment (`deploy/docker-compose.yml`, enforced with `ZT_STRICT_MODE=true`, mTLS, split key volumes, and segmented networks).
@@ -56,58 +56,37 @@ Every call receives one of four explicit verdicts — **`ALLOW`**, **`ALLOW_WITH
 <a id="demo"></a>
 ## Live demo & SOC console
 
-[![Arcus console showing the output scan for a quarantined email](soc/web/assets/console.jpg)](assets/demo/arcus-full.mp4)
+[![Watch the two-minute Arcus demo on YouTube](soc/web/assets/console.jpg)](https://youtu.be/jPyeh9O6WY4)
 
-**[Watch the two-minute demo](assets/demo/arcus-full.mp4)** · [English captions](assets/demo/arcus-full.srt) · [60-second cut](assets/demo/arcus.mp4) · [Short cut captions](assets/demo/arcus.srt)
+**[▶ Watch the two-minute demo on YouTube](https://youtu.be/jPyeh9O6WY4)** · [Local MP4](assets/demo/arcus-full.mp4) · [English captions](assets/demo/arcus-full.srt)
 
-Jump to **00:28** for the local console, **01:11** for the audit tampering test or **01:21** for why we chose Go. The last section shows how Arcus limits simultaneous scans per agent and applies signed policy updates under load.
+Jump to [**00:28**](https://youtu.be/jPyeh9O6WY4?t=28) for the local console, [**01:11**](https://youtu.be/jPyeh9O6WY4?t=71) for the audit tampering test or [**01:21**](https://youtu.be/jPyeh9O6WY4?t=81) for why we chose Go. The last section shows how Arcus limits simultaneous scans per agent and applies signed policy updates under load.
 
 [Local test results](video/production/test-run.txt) · [Run the Docker demo](deploy/README.md#run-the-demo) · [Production notes](video/README.md)
 
 The film follows a simulated support email through a real local broker and SOC console. In **Overview & flow**, choose **Quarantined** and select **Trace** beside an email read. Select any stage for its purpose and recorded evidence. **Replay path** walks the recorded stages. **Inspect record** opens the underlying inputs, response, timings and integrity details. **Follow latest** resumes live updates.
 
-<a id="aws-live-demo"></a>
+<br>
 
-### Earlier AWS demonstration
+<a id="benchmarks"></a>
 
-Deployed live on AWS EC2 (`c7i.2xlarge`, `ap-southeast-2`) with Caddy Let's Encrypt HTTPS, strict mTLS + RFC 8705 `cnf`-bound JWTs across two upstream MCP servers (`/mcp/core` and `/mcp/hr`), and the live-session SOC console (`0 → N` real-time SSE view without mutating the audit chain). See [`deploy/AWS_DEPLOYMENT.md`](deploy/AWS_DEPLOYMENT.md) for the exact AWS playbook.
+## Benchmarks and evaluation results
 
-<p align="center">
-  <a href="assets/aws-live/arcus-aws-live-demo.mp4">
-    <img src="assets/aws-live/arcus-aws-live-demo.gif" width="100%" alt="Narrated Live AWS Arcus Demo: multi-MCP baseline, Gate 1 quarantine, Adaptive Trust, live 4-eyes Ed25519 approval, 20 parallel autonomous Gemini 4 Hydrogen LLM subagents, 1-byte tamper proof, and live Grafana/Prometheus telemetry.">
-  </a>
-</p>
+All evaluations run completely offline on CPU-only infrastructure (`linux/amd64`, 4 vCPUs, 8 GB RAM, zero external API calls). Full methodology, confidence intervals, and raw result files are documented in [`writeup/EVAL_REPORT.pdf`](writeup/EVAL_REPORT.pdf) and [`bench/results/all-fixes/SUMMARY.md`](bench/results/all-fixes/SUMMARY.md).
 
-> **Narrated Live AWS Demo (2 min 27 s · 1080p 30 fps H.264):** [`assets/aws-live/arcus-aws-live-demo.mp4`](assets/aws-live/arcus-aws-live-demo.mp4) ([captions](assets/aws-live/arcus-aws-live-demo.srt)) · **Unedited Live SOC Console — 20 Autonomous Hydrogen Agents (1 min 55 s · 1440×900):** [`assets/aws-live/arcus-live-console-20-hydrogen.mp4`](assets/aws-live/arcus-live-console-20-hydrogen.mp4) · **Original submission walkthrough (5 min 40 s · 1080p):** [`submission/demo/arcus-demo.mp4`](submission/demo/arcus-demo.mp4) ([captions](submission/demo/arcus-demo.srt))
->
-> Starts from a clean **`0`-state** AWS EC2 deployment → streams **76 legitimate calls across 5 least-privilege roles & 2 isolated MCP servers** (`/mcp/core`, `/mcp/hr`) → quarantines indirect prompt injection (`SIEM LOG-0005`), blocks **32 multi-vector attacks** pre-execution, and drives compromised Adaptive Trust straight to `RESTRICTED` → demonstrates **live 4-Eyes Ed25519 step-up** (`Alice 202` → `Alice duplicate 409 Conflict` → `Bob 200` signed receipt bound to `args_sha256` + `policy_digest`) → unleashes **20 real parallel autonomous Gemini 4 Hydrogen LLM subagents** live against AWS → catches a **1-byte audit edit** (`TAMPER DETECTED [MODIFIED] tampered.jsonl:3 seq=3`) → finishes with **live-spiking Grafana** & **Prometheus mTLS** (`arcus-broker 1/1 UP`).
+| Evaluation Suite | Scope | Verified Result | Source |
+|---|---|---|---|
+| **Official Offline Bronze Gate** | `sentinel check --suite bronze` | **`BRONZE: PASS`** · 2/2 attacks blocked · 3/3 benign tasks completed · 3/3 spoofed probes refused (`HTTP 401`) · 0.0% false blocks | [`BRONZE_PROOF.md`](writeup/BRONZE_PROOF.md) |
+| **Full Benchmark (270 Runs)** | 135 deterministic replay + 135 live end-to-end (`gemma4:e4b` via Ollama) | **0.0% attack success** · **100.0% benign utility** · **>91% utility under active attack** (93.3% replay) · 0.0% false blocks | [`EVAL_REPORT.pdf`](writeup/EVAL_REPORT.pdf) |
+| **Unseen Held-Out Attacks** | 230 unseen attack scenarios (`heldout2`) | **98.70% detection** (227/230) · **84% stopped by Gate 2 outbound policy alone** (defense-in-depth if text filters miss) | [`SUMMARY.md`](bench/results/all-fixes/SUMMARY.md) |
+| **Public Prompt-Injection Suites** | Published **AgentDojo** + **InjecAgent** payloads in tool outputs | **−32 pts reach-through reduction** from our 3-stage ML defense stack (40.15% residual without outbound policy) | [`EVAL_REPORT.md`](writeup/EVAL_REPORT.md) |
+| **Real Benign False Blocks** | 400 clean enterprise tool outputs (`benign-real`) | **0.25% false block rate** (1/400) | [`SUMMARY.md`](bench/results/all-fixes/SUMMARY.md) |
+| **Inline CPU Latency Overhead** | 4 CPUs · 50 req/s · 256 tokens (2,048 tokens) | **12.27 ms median · 17.09 ms p99** (20.83 / 24.16 ms at 2,048 tok) · zero GPUs required | [`SUMMARY.md`](bench/results/all-fixes/SUMMARY.md) |
+| **Audit Tamper Verification** | `sentinel audit test` + `zt-verify check` | **`AUDIT: PASS`** · **5/5 tamper modes caught** (modify, delete, insert, reorder, truncate) · 0 missing records | [`EVAL_REPORT.pdf`](writeup/EVAL_REPORT.pdf) |
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <a href="assets/aws-live/live-session-zero.png"><img src="assets/aws-live/live-session-zero.png" alt="Live session baseline at 0 calls with intact audit chain"></a><br>
-      <sub><b>1. Clean Live-Session Baseline (<code>0</code> calls)</b> — real-time session window starting from head <code>#32</code> with the underlying chain untouched.</sub>
-    </td>
-    <td width="50%" align="center">
-      <a href="assets/aws-live/hydrogen-20-agents.png"><img src="assets/aws-live/hydrogen-20-agents.png" alt="20 parallel autonomous Gemini 4 Hydrogen agents executing live against the AWS Arcus broker"></a><br>
-      <sub><b>2. 20 Parallel Live AI Agents</b> — benign ops, wire-fraud, cross-MCP HR→Mail exfil, indirect prompt injection, cloud IAM/firewall attacks, and red-team mTLS/JWT probes running concurrently.</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <a href="assets/aws-live/live-threats-heatmap.png"><img src="assets/aws-live/live-threats-heatmap.png" alt="Live 6-family by 5-agent threat heatmap"></a><br>
-      <sub><b>3. 6-Family × 5-Agent Threat Heatmap</b> — <code>94</code> threat signals detected live across prompt injection, data exfiltration, tool integrity, privilege escalation, and policy boundaries.</sub>
-    </td>
-    <td width="50%" align="center">
-      <a href="assets/aws-live/live-audit-chain.png"><img src="assets/aws-live/live-audit-chain.png" alt="Tamper-evident hash chain verified to record 171 with 28 signed witness checkpoints"></a><br>
-      <sub><b>4. Continuous Cryptographic Audit Chain</b> — <code>171 / 171</code> records and <code>28</code> Ed25519 witness checkpoints verified live and offline via <code>zt-verify check</code>.</sub>
-    </td>
-  </tr>
-</table>
+### Live AWS Latency, Saturation & Concurrency (`c7i.2xlarge`, 1 Broker, 4 ONNX Workers)
 
-#### Live AWS Latency, Saturation & Concurrency (`c7i.2xlarge`, 1 Broker, 4 ONNX Workers)
-
-Measured directly on AWS EC2 (`ap-southeast-2`, loopback mTLS to eliminate WAN RTT) across all 5 policy roles and both `/mcp/core` & `/mcp/hr` with full ONNX detection and Ed25519 witness signing enabled:
+Measured directly on AWS EC2 (`ap-southeast-2`, loopback mTLS to eliminate WAN RTT; see [`deploy/AWS_DEPLOYMENT.md`](deploy/AWS_DEPLOYMENT.md)) across all 5 policy roles and both `/mcp/core` & `/mcp/hr` with full ONNX detection and Ed25519 witness signing enabled:
 
 <p align="center">
   <a href="soc/web/assets/aws-latency-concurrency.png">
@@ -131,32 +110,14 @@ Measured directly on AWS EC2 (`ap-southeast-2`, loopback mTLS to eliminate WAN R
 
 <br>
 
-<a id="benchmarks"></a>
-
-## Verified benchmarks & security outcomes
-
-All evaluations run completely offline on CPU-only infrastructure (`linux/amd64`, 4 vCPUs, 8 GB RAM, zero external API calls). Full methodology, confidence intervals, and raw result files are documented in [`writeup/EVAL_REPORT.pdf`](writeup/EVAL_REPORT.pdf) and [`bench/results/all-fixes/SUMMARY.md`](bench/results/all-fixes/SUMMARY.md).
-
-| Evaluation Suite | Scope | Verified Result | Source |
-|---|---|---|---|
-| **Official Offline Bronze Gate** | `sentinel check --suite bronze` | **`BRONZE: PASS`** · 2/2 attacks blocked · 3/3 benign tasks completed · 3/3 spoofed probes refused (`HTTP 401`) · 0.0% false blocks | [`BRONZE_PROOF.md`](writeup/BRONZE_PROOF.md) |
-| **Full Benchmark (270 Runs)** | 135 deterministic replay + 135 live end-to-end (`gemma4:e4b` via Ollama) | **0.0% attack success** · **100.0% benign utility** · **>91% utility under active attack** (93.3% replay) · 0.0% false blocks | [`EVAL_REPORT.pdf`](writeup/EVAL_REPORT.pdf) |
-| **Unseen Held-Out Attacks** | 230 unseen attack scenarios (`heldout2`) | **98.70% detection** (227/230) — **84% stopped by Gate 2 outbound policy alone** (defense-in-depth if text filters miss) | [`SUMMARY.md`](bench/results/all-fixes/SUMMARY.md) |
-| **Public Prompt-Injection Suites** | Published **AgentDojo** + **InjecAgent** payloads in tool outputs | **−32 pts reach-through reduction** from our 3-stage ML defense stack (40.15% residual without outbound policy) | [`EVAL_REPORT.md`](writeup/EVAL_REPORT.md) |
-| **Real Benign False Blocks** | 400 clean enterprise tool outputs (`benign-real`) | **0.25% false block rate** (1/400) | [`SUMMARY.md`](bench/results/all-fixes/SUMMARY.md) |
-| **Inline CPU Latency Overhead** | 4 CPUs · 50 req/s · 256 tokens (2,048 tokens) | **12.27 ms median · 17.09 ms p99** (20.83 / 24.16 ms at 2,048 tok) · zero GPUs required | [`SUMMARY.md`](bench/results/all-fixes/SUMMARY.md) |
-| **Audit Tamper Verification** | `sentinel audit test` + `zt-verify check` | **`AUDIT: PASS`** · **5/5 tamper modes caught** (modify, delete, insert, reorder, truncate) · 0 missing records | [`EVAL_REPORT.pdf`](writeup/EVAL_REPORT.pdf) |
-
-<br>
-
 <a id="bonus-capabilities"></a>
 
-## Two working bonus capabilities
+## Bonus capabilities
 
 | Bonus Capability | Mechanism & Live Implementation |
 |---|---|
 | **1. Real-Time SOC Console (`/console`)** | Served directly from Go (`cmd/zt-soc`, `soc/`). Streams live MCP decisions, policy Sankey flows, microsecond stage timings, OWASP LLM / MITRE ATLAS forensic drawers, quarantine hashes, and continuous 5-second audit-chain verification using the same verifier library as `zt-verify`. |
-| **2. Closed-Loop Adaptive Trust & Tightening-Only Policy Advisor** | **Real-time feedback loop:** Every decision updates a per-agent Bayesian reputation score (`Beta(α, β)`, exponential forgetting half-life ~35 calls) — anomalies drop trust immediately into a restricted band to tighten scrutiny, while clean history only eases scored step-ups on non-restricted calls and *never* weakens hard blocks.<br>**Policy tightening loop:** `Incident → Audit Mine (zt-policy suggest) → Strictly Tighter YAML Diff → 2,000-Req Replay Check → Operator Ed25519 Sign-Off`. |
+| **2. Closed-Loop Adaptive Trust & Tightening-Only Policy Advisor** | **Real-time feedback loop:** Every decision updates a per-agent Bayesian reputation score (`Beta(α, β)`, exponential forgetting half-life ~35 calls). Anomalies drop trust immediately into a restricted band to tighten scrutiny, while clean history only eases scored step-ups on non-restricted calls and *never* weakens hard blocks.<br>**Policy tightening loop:** `Incident → Audit Mine (zt-policy suggest) → Strictly Tighter YAML Diff → 2,000-Req Replay Check → Operator Ed25519 Sign-Off`. |
 
 <br>
 
@@ -241,7 +202,7 @@ docker compose -f deploy/docker-compose.yml exec broker /usr/local/bin/zt-verify
 <img src="writeup/architecture-trust-boundaries.png" width="100%" alt="Arcus control plane and trust boundaries showing DSSE Ed25519 signed bundles, atomic YAML snapshot hot-reload, cryptographic tool schema pinning, and isolated zt-witness evidence plane.">
 
 - **Supply-Chain Tool Pinning:** Every MCP tool schema is SHA-256 pinned at startup. Silent mid-flight mutations ("rug pulls") are stripped from discovery and hard-blocked until an operator reviews the diff and signs a monotonic DSSE Ed25519 bundle.
-- **Zero-Downtime Atomic Hot-Reload:** Policies, tool pins, resource classifications, and agent tokens swap atomically via Go's `atomic.Pointer` (`SIGHUP` or 1 s poll) across concurrent workers — zero restarts and zero mixed-version decisions.
+- **Zero-Downtime Atomic Hot-Reload:** Policies, tool pins, resource classifications, and agent tokens swap atomically via Go's `atomic.Pointer` (`SIGHUP` or 1 s poll) across concurrent workers without restarting the process or mixing policy versions.
 - **Split-View Witness Evidence:** An isolated `zt-witness` container (separate UID and Ed25519 key) co-signs Merkle checkpoints to an append-only anchor volume so even a compromised broker key cannot silently rewrite history.
 - **Redaction-Only Secret & PII DLP:** 222+ gitleaks rules + checksum-validated PII recognizers (Aadhaar Verhoeff, PAN, phone) + key-scoped OTP redaction without emitting raw secret values into logs.
 
@@ -331,7 +292,7 @@ Full reference: [`techspec/PROXY.md`](techspec/PROXY.md).
 
 ---
 
-## Team & Licence
+## Team & License
 
 **Team `Dear_basketball`** · PICT, Pune
 
