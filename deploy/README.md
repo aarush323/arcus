@@ -21,7 +21,7 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.ym
 
 ### Open the current console
 
-Use [the local console](https://127.0.0.1:8090/console?theme=dark) with the host port selected by `ZT_SOC_PORT`. This stack uses its own demo CA. For HTTP Basic authentication use `arcus` as the username and the stack's SOC token as the password. On macOS, this copies the password to the clipboard without printing it. Run it in the same Compose environment as the stack.
+Use [the local console](https://127.0.0.1:8090/console) with the host port selected by `ZT_SOC_PORT`. This stack uses its own demo CA. For HTTP Basic authentication use `arcus` as the username and the stack's SOC token as the password. On macOS, this copies the password to the clipboard without printing it. Run it in the same Compose environment as the stack.
 
 ```sh
 docker compose -f deploy/docker-compose.yml cp soc:/var/lib/zt/soc-keys/soc.token - | tar -xO -f - | tr -d '\r\n' | pbcopy

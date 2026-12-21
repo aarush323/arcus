@@ -245,8 +245,7 @@ PY
 		ok "Dashboard zeroed (0 calls, 0 blocks, 0 quarantined, 0 approvals)"
 		if [ "$RESET_ONLY" = 1 ]; then
 			_pub="${ZT_PUBLIC_URL:-$SOC_ORIGIN}"
-			printf '   SOC Console (Dark):  %s/console?theme=dark\n' "$_pub"
-			printf '   SOC Console (Light): %s/console?theme=light\n' "$_pub"
+			printf '   SOC Console: %s/console\n' "$_pub"
 			exit 0
 		fi
 	else
@@ -739,8 +738,7 @@ if [ "$MODE" = "tailscale" ]; then
 else
 	say "Demo ready ($BROWSER_URL)"
 fi
-printf '   SOC Console (Light): %s/console?theme=light\n' "$BROWSER_URL"
-printf '   SOC Console (Dark):  %s/console?theme=dark\n' "$BROWSER_URL"
+printf '   SOC Console: %s/console\n' "$BROWSER_URL"
 if [ "$MODE" = "tailscale" ]; then
 	printf '   Grafana Dashboard:   %s/grafana/d/arcus-zerotrust-soc\n' "$BROWSER_URL"
 	printf '   Prometheus Targets:  %s/prometheus/targets\n' "$BROWSER_URL"

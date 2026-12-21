@@ -18,10 +18,10 @@ The numbering follows the broker's gate names. A request reaches Gate 2 first. A
 
 - The trace and record inspector share `traceModel` in `console.html`. Use signed record fields for call outcomes and the verifier snapshot for audit and witness coverage. A zero duration alone cannot establish an outcome.
 - Show **Unknown** when evidence is missing and **Skipped** for work ruled out by the recorded refusal. Label record-wide signals and redactions as such.
-- The default theme is dark. `?theme=light` and `?theme=dark` override the saved preference. `?present=1` hides navigation for a presentation. The display button restores it.
+- The console is light mode only; there is no dark theme or theme switch. `?present=1` hides navigation for a presentation. The display button restores it.
 - Blue marks interactive controls and the selected stage. Green means allowed or verified, amber indicates monitoring or sanitization, purple indicates step-up, and red flags a refusal or failure. Every stage also carries a text label.
 - Mona Sans and JetBrains Mono ship in the embedded assets. Keep the palette in the CSS custom properties at the start of the console. Use tabular figures, explicit units and UTC times.
 
 ## Regression checks
 
-On the [local demo](../../deploy/README.md#run-the-demo), trace a sanitized email read, a refused external send and both outcomes of a step-up. Inspect each stage, pause and search the log, replay a call, then resume following the newest call. Verify that a refresh cannot replace a pinned record. Check both themes, presentation mode, keyboard navigation and narrow screens. Tables may scroll inside their panels.
+On the [local evaluation stack](../../deploy/README.md#run-the-local-evaluation-stack), trace a sanitized email read, a refused external send and both outcomes of a step-up. Inspect each stage, pause and search the log, replay a call, then resume following the newest call. Verify that a refresh cannot replace a pinned record. Check the light-only layout in a dark system theme, presentation mode, keyboard navigation and narrow screens. Tables may scroll inside their panels.

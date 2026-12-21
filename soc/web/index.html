@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="light">
 <title>Arcus · Open-source security gateway for MCP</title>
 <meta name="description" content="Check agent permissions before MCP tools run, inspect replies for hidden instructions, and verify decisions in a signed audit log. Run Arcus locally.">
 <meta property="og:title" content="Arcus · Open-source security gateway for MCP">
@@ -28,10 +28,6 @@
   color-scheme: light;
   --bg: var(--paper); --fg: var(--ink); --fg2: #2c333f; --fg3: #5d6676; --line: rgba(16, 20, 29, .12); --card: rgba(251, 252, 253, .72); --dot: rgba(16, 20, 29, .10);
   --wrap: min(1180px, calc(100% - 48px));
-}
-@media (prefers-color-scheme: dark) {
-  :root { color-scheme: dark; --bg: #0c1017; --fg: #edf0f4; --fg2: #c3cad4; --fg3: #8a94a3; --line: rgba(237, 240, 244, .12); --card: rgba(22, 28, 38, .7); --dot: rgba(237, 240, 244, .07);
-    --allow: #4cc394; --monitor: #e1a93c; --stepup: #8f93ff; --block: #f0706d; }
 }
 *, *::before, *::after { box-sizing: border-box; }
 html { scroll-behavior: smooth; background: var(--bg); -webkit-text-size-adjust: 100%; }
@@ -191,7 +187,6 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 32px; justify-content: 
 .term .c {color:#a5b1c2}
 .term .chrome span {color:#b8c4d3}
 @media(max-width:620px){.tabs button{padding:12px 8px}.hero-copy{padding-top:120px}.ctas{gap:8px}.btn{padding:0 16px;font-size:14px}.term pre{padding:16px}.facts div{padding-right:8px}}
-@media(prefers-color-scheme:dark){#integrate .btn.dark{background:var(--fg);color:var(--bg)}}
 .js .reveal { opacity: 0; transform: translateY(14px); transition: opacity .8s var(--ease), transform .8s var(--ease); }
 .js .reveal.in { opacity: 1; transform: none; }
 

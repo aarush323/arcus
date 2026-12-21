@@ -192,7 +192,7 @@ Every call ends in one of four verdicts:
 | **Elastic Common Schema 8.11** | `zt-verify export --format ecs` converts a verified audit log to ECS 8.11. |
 | **OCSF** | `zt-verify export --format ocsf` (OCSF 6003) or `ocsf-findings` (OCSF 2004). |
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="writeup/demo-pack/png/dark/09-telemetry-connectors.png"><source media="(prefers-color-scheme: light)" srcset="writeup/demo-pack/png/light/09-telemetry-connectors.png"><img alt="Arcus SOC console: telemetry and connectors" src="writeup/demo-pack/png/light/09-telemetry-connectors.png" width="100%"></picture></p>
+<p align="center"><img alt="Arcus SOC console: telemetry and connectors" src="writeup/demo-pack/png/light/09-telemetry-connectors.png" width="100%"></p>
 
 SIEM export is a read-time conversion: the stored records and the hash chain are not modified, and sequence numbers, chain hashes, agent trust scores and MITRE ATLAS technique tags are kept.
 

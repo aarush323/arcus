@@ -7,7 +7,7 @@ VM_IP="${ZT_VM_IP:-100.86.112.16}"
 SSH_KEY="${ZT_SSH_KEY:-$HOME/.ssh/arcus-demo.pem}"
 CREDS_DIR="${ZT_CREDS_DIR:-$HOME/.arcus-aws-demo}"
 MCP_URL="${ZT_DEMO_MCP_URL:-https://$VM_IP:8080/mcp/core}"
-CONSOLE_URL="${ZT_PUBLIC_URL:-https://arcus-vm.tailef221f.ts.net}/console?theme=dark#policy"
+CONSOLE_URL="${ZT_PUBLIC_URL:-https://arcus-vm.tailef221f.ts.net}/console#policy"
 PROTO="${ZT_DEMO_PROTOCOL_VERSION:-2026-07-28}"
 
 if [ "$(uname -s)" = Darwin ] && curl -V | grep -q LibreSSL; then

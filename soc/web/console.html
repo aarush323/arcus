@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="light">
 <title>Arcus · ZeroTrust SOC</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f172a'/%3E%3Cpath d='M9 24V15a7 7 0 0 1 14 0v9M13 24v-6a3 3 0 0 1 6 0v6' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
 <style>
 @font-face { font-family: "Mona Sans"; src: url("/assets/mona-sans.woff2") format("woff2"); font-weight: 200 900; font-stretch: 75% 125%; font-display: swap; }
 @font-face { font-family: "JetBrains Mono"; src: url("/assets/jetbrains-mono.woff2") format("woff2"); font-weight: 100 800; font-display: swap; }
 
-/* Shared console palette. The selected theme applies to the shell, charts and inspectors. */
+/* Shared console palette. The console is light mode only across the shell, charts and inspectors. */
 :root {
   color-scheme: light;
   --sans: "Mona Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -41,33 +41,6 @@
   --code-bg: #f3f6fb;
   --code-fg: #253851;
   --code-dim: #526781;
-}
-html[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #090e16;
-  --rail: #0c121d;
-  --s1: #111a27;
-  --s2: #152030;
-  --s3: #1d2b3d;
-  --line: #253347;
-  --line2: #384b64;
-  --fg: #edf4ff;
-  --fg2: #bfccde;
-  --fg3: #9cacc3;
-  --fg4: #8496b0;
-  --accent: #82b6ff;
-  --btn-pri-fg: #08152a;
-  --allow: #56d9ac;
-  --monitor: #f6bc67;
-  --stepup: #b2a4ff;
-  --block: #ff8782;
-  --info: #a9b9d1;
-  --wire: #7b92b1;
-  --shadow: 0 2px 4px rgb(0 0 0 / .09);
-  --shadow-lg: 0 20px 54px -20px rgb(0 0 0 / .57);
-  --code-bg: #0a111c;
-  --code-fg: #d8e8fb;
-  --code-dim: #94a9c5;
 }
 :root {
   --accent-bg: color-mix(in srgb, var(--accent) 12%, var(--s1));
@@ -173,7 +146,6 @@ a:hover { text-decoration: underline; }
 .gb-right .btn { height: 32px; padding: 0 10px; }
 .gb-right .icon-btn { width: 32px; padding: 0; }
 .gb-right .icon-btn svg { width: 17px; height: 17px; }
-html[data-theme="dark"] .moon-icon, html:not([data-theme="dark"]) .sun-icon { display: none; }
 .present-brand { display: none; }
 html[data-present] .app { grid-template-columns: minmax(0, 1fr); }
 html[data-present] .side, html[data-present] .gb-left p { display: none; }
@@ -987,10 +959,6 @@ tr.fresh { animation: fresh 1.8s var(--ease); }
         <button type="button" class="btn" id="btnFullHist" style="display:none">Show full history</button>
         <button type="button" class="btn" id="btnPiiLab" title="Check redaction">
           <svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3h8m-7 0v7l-6 9q-1 2 2 2h14q3 0 2-2l-6-9V3M7 14h10"/></svg>Redaction
-        </button>
-        <button type="button" class="btn icon-btn" id="themeBtn" aria-label="Switch theme">
-          <svg class="sun-icon" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
-          <svg class="moon-icon" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linejoin="round" aria-hidden="true"><path d="M20 14A9 9 0 0 1 10 3a9.2 9.2 0 1 0 10 11Z"/></svg>
         </button>
         <button type="button" class="btn icon-btn" id="presentBtn" aria-label="Presentation mode" aria-pressed="false" title="Presentation mode">
           <svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-4 0h8"/></svg>
@@ -1835,24 +1803,7 @@ tr.fresh { animation: fresh 1.8s var(--ease); }
   }
   function plain(t) { return String(t || "").replace(/\s*\(risk[^)]*\)/, "").replace(/;\s*rules:.*$/, "").replace(/^(BLOCK|ALLOW_WITH_MONITORING|ALLOW|STEP_UP_VALIDATION) on /, function (m, d) { return dec(d)[1] + " on "; }).replace(/top signals:/, "because of").replace(/ 100%/g, ""); }
 
-  /* ---------- Appearance & presentation mode ---------- */
-  function applyTheme(t) {
-    if (t === "dark") document.documentElement.setAttribute("data-theme", "dark");
-    else document.documentElement.removeAttribute("data-theme");
-    $("themeBtn").title = t === "dark" ? "Light mode" : "Dark mode";
-    $("themeBtn").setAttribute("aria-label", $("themeBtn").title);
-    try { localStorage.setItem("arcus-theme", t); } catch (e) {}
-    if (last) renderAll(last);
-  }
-  (function initTheme() {
-    var q = new URLSearchParams(location.search).get("theme");
-    var saved = null; try { saved = localStorage.getItem("arcus-theme"); } catch (e) {}
-    applyTheme(q === "dark" || q === "light" ? q : (saved || "dark"));
-  })();
-  $("themeBtn").addEventListener("click", function () {
-    applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
-  });
-
+  /* ---------- Presentation mode ---------- */
   function present(on) {
     document.documentElement.toggleAttribute("data-present", on);
     $("presentBtn").setAttribute("aria-pressed", String(on));
