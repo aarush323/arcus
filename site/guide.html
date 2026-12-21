@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2310141d'/%3E%3Cpath d='M6 25V14a10 10 0 0 1 20 0v11M12 25V15a4 4 0 0 1 8 0v10M4 25h24' stroke='white' stroke-width='2' fill='none'/%3E%3C/svg%3E">
+<title>{{title}} · Arcus</title>
+<style>
+@font-face{font-family:Mona;src:url(/assets/mona-sans.woff2)}
+@font-face{font-family:Instrument;src:url(/assets/instrument-serif.woff2)}
+@font-face{font-family:Jet;src:url(/assets/jetbrains-mono.woff2)}
+*{box-sizing:border-box} body{margin:auto;padding:0 22px 80px;max-width:900px;color:#273247;background:#f6f7f9;font:16px/1.7 Mona,system-ui,sans-serif}
+nav{display:flex;flex-wrap:wrap;gap:10px 22px;padding:24px 0;border-bottom:1px solid #8898ad55;font-size:14px;align-items:center}
+nav a:first-child{font-weight:750;letter-spacing:.18em;margin-right:auto}nav a{text-decoration:none}
+a{color:#214d93;text-underline-offset:3px}a:hover{text-decoration:underline}
+h1,h2,h3{color:#111b2c;line-height:1.12}h1,h2{font:400 clamp(44px,6vw,70px)/1.04 Instrument,serif;margin:60px 0 22px}h2{font-size:39px;margin-top:52px}h3{margin-top:32px}
+pre{background:#101722;color:#e6efff;border-radius:12px;padding:22px;overflow:auto}code{font:13px/1.7 Jet,monospace}p,td{overflow-wrap:anywhere}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:12px 14px 12px 0;border-bottom:1px solid #8898ad55;vertical-align:top}
+@media(prefers-color-scheme:dark){body{background:#0c1017;color:#bdc8d8}h1,h2,h3{color:white}a{color:#acccff}}
+.snippet{position:relative;margin:18px 0}.snippet pre{padding-top:46px;margin:0}.snippet button{position:absolute;right:12px;top:9px;cursor:pointer;font:13px Mona,system-ui,sans-serif;color:#fff;background:#26344a;border:1px solid #52647d;border-radius:6px;padding:4px 12px}
+.snippet button:focus-visible{outline:2px solid #bfdbfe;outline-offset:2px}
+</style></head><body>
+<nav aria-label="Arcus"><a href="/">ARCUS</a><a href="/gateway">Self-host</a><a href="/clients">Clients</a><a href="/integration">Team rollout</a><a href="/arcus-starter.zip">Source ↓</a><a href="/arcus">GitHub ↗</a></nav>
+<main>{{body}}</main><script>
+for (const pre of document.querySelectorAll("pre")) {
+  const box = document.createElement("div");
+  box.className = "snippet";
+  pre.replaceWith(box);
+  const copy = document.createElement("button");
+  copy.textContent = "Copy";
+  copy.setAttribute("aria-live", "polite");
+  box.append(copy, pre);
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent.trimEnd());
+      copy.textContent = "Copied";
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+      copy.textContent = "Selected";
+    }
+    setTimeout(() => {copy.textContent = "Copy"}, 1800);
+  };
+}
+</script></body></html>

@@ -808,7 +808,7 @@ func (s *Server) handlePolicyApply(w http.ResponseWriter, r *http.Request) {
 	}
 
 	candYAML, _ := prepareCandidateYAML([]byte(req.YAML), req.AutoBumpVersion, activeSnap)
-	status, payload := s.applyPolicyLocked(candYAML, activeYAML, activeSnap, strings.TrimSpace(req.Operator), strings.TrimSpace(req.Reason))
+	status, payload := s.applyPolicyLocked(candYAML, activeYAML, activeSnap, actorID(r, req.Operator), strings.TrimSpace(req.Reason))
 	writeJSONStatus(w, status, payload)
 }
 
@@ -862,7 +862,7 @@ func (s *Server) handlePolicyRevert(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	status, payload := s.applyPolicyLocked(candYAML, activeYAML, activeSnap, strings.TrimSpace(req.Operator), "revert")
+	status, payload := s.applyPolicyLocked(candYAML, activeYAML, activeSnap, actorID(r, req.Operator), "revert")
 	writeJSONStatus(w, status, payload)
 }
 

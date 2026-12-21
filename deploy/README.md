@@ -1,10 +1,12 @@
 # Container deployment
 
-This directory builds the broker image (`Dockerfile.broker`), the SOC dashboard image (`Dockerfile.soc`) and the test-only AcmeSim image (`Dockerfile.sim`), and wires them into a local demo stack (`docker-compose.yml`).
+This directory builds the broker image (`Dockerfile.broker`), the SOC console image (`Dockerfile.soc`) and the test-only AcmeSim image (`Dockerfile.sim`). `docker-compose.yml` wires them into a self-contained local evaluation stack with synthetic fixtures.
 
-## Run the demo
+For a self-hosted gateway with your own upstream, PKI, signed policy and read-only console, use [docs/gateway.md](../docs/gateway.md) and [compose.gateway.yml](compose.gateway.yml) instead. That stack denies step-ups and keeps the console read-only.
 
-The scripted demo needs the approver override for its two-person approval step. This grants the SOC access to demo signing keys and enables policy editing. The base configuration keeps the SOC read-only and denies step-ups. Run these commands from the repository root.
+## Run the local evaluation stack
+
+The scripted evaluation needs the approver override for its two-person approval step. This grants the SOC access to local test signing keys and enables policy editing. The base configuration keeps the SOC read-only and denies step-ups. Run these commands from the repository root.
 
 ```sh
 docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml up -d --build
@@ -19,7 +21,7 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.ym
 
 ### Open the current console
 
-Use [the local console](https://127.0.0.1:8090/console?theme=dark) with the host port selected by `ZT_SOC_PORT`. This stack uses its own demo CA. For HTTP Basic authentication use `arcus` as the username and the stack's SOC token as the password. On macOS, this copies the password to the clipboard without printing it. Run it in the same Compose environment as the demo.
+Use [the local console](https://127.0.0.1:8090/console?theme=dark) with the host port selected by `ZT_SOC_PORT`. This stack uses its own demo CA. For HTTP Basic authentication use `arcus` as the username and the stack's SOC token as the password. On macOS, this copies the password to the clipboard without printing it. Run it in the same Compose environment as the stack.
 
 ```sh
 docker compose -f deploy/docker-compose.yml cp soc:/var/lib/zt/soc-keys/soc.token - | tar -xO -f - | tr -d '\r\n' | pbcopy
@@ -56,7 +58,7 @@ export COMPOSE_PROJECT_NAME=arcus-demo ZT_EDGE_PORT=18080 ZT_ADMIN_PORT=19090 ZT
 docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml up -d
 ```
 
-`scripts/demo.sh --compose` calls the published gateway with the demo CA and client certificate. Run the demo and cleanup commands in the same shell so they target the same project and ports.
+`scripts/demo.sh --compose` calls the published gateway with the local CA and client certificate. Run the evaluation and cleanup commands in the same shell so they target the same project and ports.
 
 The alternative was to attach the broker itself to a non-internal network; that gives the broker a route out. With the relay, the only container with a route out runs socat as an unprivileged user with a read-only filesystem and no capabilities. The broker dials only `ZT_UPSTREAM_URL` and `ZT_APPROVER_URL`. The ports are bound to 127.0.0.1, so they are not reachable from other machines.
 

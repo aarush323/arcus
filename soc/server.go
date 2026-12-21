@@ -88,6 +88,7 @@ type Options struct {
 	TLSClientCAPath  string
 	AuthToken        string
 	AuthTokenPath    string
+	OperatorsFile    string
 	MetricsCAPath    string
 	MetricsCertPath  string
 	MetricsKeyPath   string
@@ -113,6 +114,7 @@ type Options struct {
 
 // Server wires the tailer, the in-memory store, the verifier and the HTTP API.
 type Server struct {
+	operators operatorIndex
 	store     *store
 	integrity *integrityChecker
 	metrics   *metricsFetcher
@@ -136,6 +138,10 @@ func New(opts Options) (*Server, error) {
 	}
 	if opts.TLSClientCAPath != "" && opts.TLSCertPath == "" {
 		return nil, errors.New("soc: TLS client CA requires TLS cert and key")
+	}
+	operators, err := loadOperators(opts)
+	if err != nil {
+		return nil, err
 	}
 	authToken, err := resolveToken(opts.AuthToken, opts.AuthTokenPath, "auth token")
 	if err != nil {
@@ -168,6 +174,7 @@ func New(opts Options) (*Server, error) {
 		feTools = append(feTools, t)
 	}
 	return &Server{
+		operators: operators,
 		store:     newStore(),
 		integrity: newIntegrityChecker(opts.AuditPath, opts.PubkeyPath, opts.CheckpointDir, opts.WitnessPubkeyPath, opts.AnchorDir),
 		metrics:   metrics,
@@ -213,19 +220,25 @@ func (s *Server) Handler() http.Handler {
 	app.HandleFunc("/{$}", s.handlePage)
 	app.HandleFunc("/console", s.handlePage)
 	app.HandleFunc("/events", s.handleEvents)
+	app.HandleFunc("GET /api/session", s.handleSession)
 	app.HandleFunc("/api/auth-check", s.handleAuthCheck)
 	app.HandleFunc("/api/summary", s.handleSummary)
 	app.HandleFunc("/api/record/", s.handleRecord)
 	app.HandleFunc("/api/catalog", s.handleCatalog)
 	app.HandleFunc("GET /api/policy/current", s.handlePolicyCurrent)
 	app.HandleFunc("POST /api/policy/validate", s.handlePolicyValidate)
-	app.HandleFunc("POST /api/policy/apply", s.handlePolicyApply)
-	app.HandleFunc("POST /api/policy/revert", s.handlePolicyRevert)
+	app.HandleFunc("POST /api/policy/apply", s.requireRole(roleEditor, s.handlePolicyApply))
+	app.HandleFunc("POST /api/policy/revert", s.requireRole(roleEditor, s.handlePolicyRevert))
 	app.HandleFunc("/api/grafana-dashboard", s.handleGrafanaDashboard)
 	app.HandleFunc("POST /api/dlp/redact", s.handleDLPRedact)
-	app.HandleFunc("POST /api/approve", s.handleApprove)
+	if s.operators != nil {
+		// Keep broker credentials out of the operator routes.
+		mux.HandleFunc("POST /api/approve", s.handleBrokerApproval)
+	} else {
+		app.HandleFunc("POST /api/approve", s.handleApprove)
+	}
 	app.HandleFunc("GET /api/approvals/pending", s.handleApprovalsPending)
-	app.HandleFunc("POST /api/approvals/{decision_id}/decide", s.handleApprovalDecide)
+	app.HandleFunc("POST /api/approvals/{decision_id}/decide", s.requireRole(roleApprover, s.handleApprovalDecide))
 	app.HandleFunc("/assets/", handleAsset)
 	mux.Handle("/healthz", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -242,6 +255,9 @@ func (s *Server) Handler() http.Handler {
 // requireAuth protects the dashboard, API and assets with a bearer token or
 // HTTP Basic auth (token as password) when an auth token is configured.
 func (s *Server) requireAuth(next http.Handler) http.Handler {
+	if s.operators != nil {
+		return s.operatorAuth(http.NewCrossOriginProtection().Handler(next))
+	}
 	token := s.opts.AuthToken
 	if token == "" {
 		return next
@@ -284,12 +300,12 @@ func (s *Server) Run(ctx context.Context, listen string) error {
 	}
 	var tlsCfg *tls.Config
 	if s.opts.TLSCertPath != "" {
-		requireClientCert := s.opts.TLSClientCAPath != "" && s.opts.AuthToken == ""
+		requireClientCert := s.opts.TLSClientCAPath != "" && s.opts.AuthToken == "" && s.operators == nil
 		cfg, err := tlsutil.ServerConfig(s.opts.TLSCertPath, s.opts.TLSKeyPath, s.opts.TLSClientCAPath, requireClientCert)
 		if err != nil {
 			return err
 		}
-		if s.opts.TLSClientCAPath != "" && s.opts.AuthToken != "" {
+		if s.opts.TLSClientCAPath != "" && !requireClientCert {
 			cfg.ClientAuth = tls.VerifyClientCertIfGiven
 		}
 		tlsCfg = cfg

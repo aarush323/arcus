@@ -4,8 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Arcus · zero-trust gate for AI agents</title>
-<meta name="description" content="An inline zero-trust broker that sits between AI agents and their tools: it verifies who is asking, judges every action before it runs, strips hidden instructions from what tools return, and proves every decision in a tamper-evident log.">
+<title>Arcus · Open-source security gateway for MCP</title>
+<meta name="description" content="Check agent permissions before MCP tools run, inspect replies for hidden instructions, and verify decisions in a signed audit log. Run Arcus locally.">
+<meta property="og:title" content="Arcus · Open-source security gateway for MCP">
+<meta property="og:description" content="See which tool calls ran, which were refused and why. Connect your MCP clients to a self-hosted gateway.">
+<meta property="og:image" content="https://arcus-mcp.vercel.app/assets/console.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2310141d'/%3E%3Cpath d='M6 25V14a10 10 0 0 1 20 0v11M12 25V15a4 4 0 0 1 8 0v10M4 25h24' stroke='white' stroke-width='2' fill='none'/%3E%3C/svg%3E">
 <style>
 @font-face { font-family: "Instrument Serif"; src: url("/assets/instrument-serif.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
 @font-face { font-family: "Instrument Serif"; src: url("/assets/instrument-serif-italic.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
@@ -57,6 +62,8 @@ code, pre, .mono { font-family: var(--mono); font-variant-ligatures: none; }
 .btn.dark:hover { transform: translateY(-1px); box-shadow: 0 16px 36px -14px rgba(16, 20, 29, .6); }
 .btn.ghost { color: var(--ink); background: rgba(251, 252, 253, .55); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); box-shadow: inset 0 0 0 1px rgba(16, 20, 29, .18); }
 .btn.ghost:hover { background: rgba(251, 252, 253, .8); }
+#agentSetup {cursor:pointer;border:0}
+@media (max-width:620px) { .hero .ctas {max-width:350px} .hero .ctas .btn {font-size:13px;padding-inline:14px} .hero .ctas a.ghost {display:none} }
 .btn.sm { height: 36px; padding: 0 16px; font-size: 13.5px; }
 .btn svg { width: 15px; height: 15px; }
 
@@ -64,7 +71,7 @@ code, pre, .mono { font-family: var(--mono); font-variant-ligatures: none; }
 .hero { position: relative; min-height: max(720px, 100svh); isolation: isolate; color: var(--ink); display: flex; flex-direction: column; overflow: hidden; background: #9aa3af; }
 .hero img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 60% 60%; z-index: -2; animation: settle 2.6s var(--ease) both; }
 @keyframes settle { from { transform: scale(1.05); filter: blur(2px); } to { transform: none; filter: none; } }
-.hero::after { content: ""; position: absolute; inset: 0; z-index: -1; background: radial-gradient(70% 70% at 22% 42%, rgba(246, 247, 249, .78), rgba(246, 247, 249, .35) 55%, rgba(246, 247, 249, 0) 80%), linear-gradient(180deg, rgba(246, 247, 249, .62) 0%, rgba(246, 247, 249, 0) 15%, rgba(16, 20, 29, 0) 55%, rgba(16, 20, 29, .85) 100%); }
+.hero::after { content: ""; position: absolute; inset: 0; z-index: -1; background: radial-gradient(70% 70% at 22% 42%, rgba(246, 247, 249, .78), rgba(246, 247, 249, .60) 55%, rgba(246, 247, 249, 0) 80%), linear-gradient(180deg, rgba(246, 247, 249, .62) 0%, rgba(246, 247, 249, 0) 15%, rgba(16, 20, 29, 0) 55%, rgba(16, 20, 29, .85) 100%); }
 .hero-copy { width: var(--wrap); margin: 0 auto; padding-top: calc(64px + clamp(48px, 12vh, 140px)); }
 .hero-copy > * { max-width: 640px; }
 .hero-copy h1 { max-width: 900px; }
@@ -173,8 +180,20 @@ h2 i { color: var(--fg3); }
 footer { padding: 36px 0 48px; font-size: 13.5px; color: var(--fg3); }
 footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 32px; justify-content: space-between; }
 
-.reveal { opacity: 0; transform: translateY(14px); transition: opacity .8s var(--ease), transform .8s var(--ease); }
-.reveal.in { opacity: 1; transform: none; }
+.bar nav {align-items:center}
+.bar nav a.btn.dark {color:var(--white); opacity:1}
+.guide {color:var(--fg);box-shadow:inset 0 0 0 1px var(--line)}
+.guide:hover {background:var(--card)}
+.fine,.resources {font-size:14px;color:var(--fg3)}
+.resources {display:flex;gap:16px 28px;flex-wrap:wrap;margin-top:24px}
+.term {min-height:284px}
+.term pre {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8}
+.term .c {color:#a5b1c2}
+.term .chrome span {color:#b8c4d3}
+@media(max-width:620px){.tabs button{padding:12px 8px}.hero-copy{padding-top:120px}.ctas{gap:8px}.btn{padding:0 16px;font-size:14px}.term pre{padding:16px}.facts div{padding-right:8px}}
+@media(prefers-color-scheme:dark){#integrate .btn.dark{background:var(--fg);color:var(--bg)}}
+.js .reveal { opacity: 0; transform: translateY(14px); transition: opacity .8s var(--ease), transform .8s var(--ease); }
+.js .reveal.in { opacity: 1; transform: none; }
 
 @media (max-width: 1000px) {
   .split, .int { grid-template-columns: minmax(0, 1fr); }
@@ -188,10 +207,10 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 32px; justify-content: 
 @media (max-width: 620px) {
   :root { --wrap: calc(100% - 40px); }
   .verbs, .outcomes, .ev { grid-template-columns: minmax(0, 1fr); }
-  .hero::after { background: linear-gradient(180deg, rgba(246, 247, 249, .72) 0%, rgba(246, 247, 249, .25) 45%, rgba(16, 20, 29, .78) 100%); }
+  .hero::after { background: linear-gradient(180deg, rgba(246, 247, 249, .72) 0%, rgba(246, 247, 249, .77) 48%, rgba(16, 20, 29, .78) 100%); }
   .tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } .reveal { opacity: 1; transform: none; } html { scroll-behavior: auto; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } .js .reveal { opacity: 1; transform: none; } html { scroll-behavior: auto; } }
 </style>
 </head>
 <body>
@@ -205,8 +224,8 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 32px; justify-content: 
       <a href="#how">How it works</a>
       <a href="#console">Console</a>
       <a href="#evidence">Evidence</a>
-      <a href="#integrate">Integrate</a>
-      <a href="https://github.com/aarush323/zscalerthon">GitHub</a>
+      <a href="#integrate">Install</a>
+      <a href="https://github.com/aarush323/arcus">GitHub</a>
       <a class="btn dark sm" href="/console">Open console</a>
     </nav>
   </div>
@@ -216,21 +235,69 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 32px; justify-content: 
   <section class="hero" style="padding:0">
     <img src="/assets/hero.jpg" srcset="/assets/hero-1200.jpg 1200w, /assets/hero.jpg 2000w" sizes="100vw" alt="" fetchpriority="high">
     <div class="hero-copy">
-      <span class="kicker">Zero-trust security for AI agents</span>
-      <h1>Every agent action passes<br>through <i>the gate.</i></h1>
-      <p class="lede">AI agents now read email, browse the web and move money. One poisoned document can turn a helpful agent into an insider. Arcus stands between every agent and every tool: it checks who is asking, judges each action before it runs, strips hidden instructions from what tools send back, and records every verdict in a log that anyone can verify.</p>
+      <span class="kicker">Open source · MCP security gateway</span>
+      <h1>Give agents tools.<br><i>Keep control.</i></h1>
+      <p class="lede">Arcus checks what an agent is allowed to do before an MCP tool runs. It scans replies for hidden instructions and records each decision in a signed audit log.</p>
       <div class="ctas">
-        <a class="btn dark" href="#integrate">Run it in one command <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+        <a class="btn dark" href="#integrate">Set up Arcus <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+        <button class="btn ghost" type="button" id="agentSetup" aria-live="polite">Copy setup prompt</button>
         <a class="btn ghost" href="/console">Open the live console</a>
       </div>
     </div>
     <div class="hero-foot">
       <div class="facts">
-        <div><b>98.7%</b><span>of held-out attacks caught, on attack styles never seen in development</span></div>
-        <div><b>0.25%</b><span>false blocks on 400 real benign tasks: email, documents, web, logs</span></div>
-        <div><b>17 ms</b><span>p99 added per tool call, every detector on, 4 CPU cores</span></div>
-        <div><b>15 / 15</b><span>audit-log tampering attacks detected, down to the line</span></div>
+        <div><b>98.7%</b><span>detection on 230 held-out attacks</span></div>
+        <div><b>0.25%</b><span>false blocks on 400 benign tasks</span></div>
+        <div><b>17 ms</b><span>p99 overhead at 256 tokens, 4 CPU cores</span></div>
+        <div><b>5 / 5</b><span>audit tampering modes detected</span></div>
       </div>
+    </div>
+  </section>
+
+  <section id="integrate">
+    <div class="wrap">
+      <div class="reveal">
+        <span class="eyebrow">Get started</span>
+        <h2>Connect your <i>first agent.</i></h2>
+        <p class="sub">Already have a gateway? Install the CLI, check which tools your identity can see, and generate settings for your editor. Administrators can deploy Arcus on their own infrastructure. This site serves documentation and downloads. Credentials and tool calls stay on your systems.</p>
+        <div class="ctas"><a class="btn dark" href="https://arcus-mcp.vercel.app/arcus-starter.zip">Source code ↓</a><a class="btn guide" href="https://arcus-mcp.vercel.app/clients#install-the-cli">Download CLI ↗</a><a class="btn guide" href="https://arcus-mcp.vercel.app/integration">Team rollout ↗</a></div>
+        <p class="fine">MIT licensed · Go 1.27 · <a href="https://arcus-mcp.vercel.app/gateway">Self-host Arcus</a> · <a href="https://arcus-mcp.vercel.app/SHA256SUMS">Checksums</a></p>
+      </div>
+      <div class="int reveal">
+        <div class="tabs" role="tablist" aria-label="Integration" aria-orientation="vertical">
+          <button role="tab" aria-selected="true" data-t="run">Install the CLI<small>Build from the source archive</small></button>
+          <button role="tab" aria-selected="false" data-t="skill">Ask a coding agent<small>Copy a setup prompt</small></button>
+          <button role="tab" aria-selected="false" data-t="mcp">Connect an editor<small>Codex, Claude Code or Cursor</small></button>
+          <button role="tab" aria-selected="false" data-t="policy">Check policy<small>Validate your rules before signing</small></button>
+        </div>
+        <div class="term" role="tabpanel" id="sample">
+          <div class="chrome"><i></i><i></i><i></i><span id="termTitle">terminal</span><button type="button" id="copy" aria-live="polite">Copy</button></div>
+<pre data-p="run"><span class="c"># From the extracted arcus-starter directory · Go 1.27</span>
+mkdir -p "$HOME/.local/bin"
+go build -trimpath -o "$HOME/.local/bin/arcus-mcp" ./cmd/arcus-mcp
+"$HOME/.local/bin/arcus-mcp" help
+
+<span class="c"># Next, check the connection using your gateway and identity files.</span></pre>
+<pre data-p="skill" hidden>Connect this project to Arcus using the setup skill at https://arcus-mcp.vercel.app/SKILL.md and the client guide at https://arcus-mcp.vercel.app/clients.
+
+Identify my MCP client and any direct routes. Use the approved gateway address and credential file paths only. Never request, inspect or print secret values. Leave credentials and signing to the operator. Run arcus-mcp doctor --json and show the scoped configuration change before applying it. Preserve unrelated settings.
+
+Repeat the diagnostic after setup. Report visible tool count, any unverified checks and how to roll back safely. Do not invoke a tool or change policy to make setup pass.</pre>
+<pre data-p="mcp" hidden><span class="c"># Replace the endpoint and paths. Choose codex, claude or cursor.</span>
+set -- --url https://gateway.example.org/mcp \
+  --ca /run/arcus/ca.crt --cert /run/arcus/client.crt \
+  --key /run/arcus/client.key --token-file /run/arcus/agent.jwt
+"$HOME/.local/bin/arcus-mcp" doctor --json "$@" &amp;&amp; \
+  "$HOME/.local/bin/arcus-mcp" config --client codex "$@"</pre>
+<pre data-p="policy" hidden><span class="c"># From the source directory, use your reviewed policy and cases</span>
+go run ./cmd/zt-policy lint policy.yaml &amp;&amp; \
+  go run ./cmd/zt-policy test policy.yaml cases.yaml
+
+<span class="c"># Inventory a complete local MCP tools/list response</span>
+go run ./cmd/zt-policy discover --definition tools.json --server core</pre>
+        </div>
+      </div>
+      <p class="resources"><a href="https://arcus-mcp.vercel.app/prompt.md">Setup prompt</a><a href="https://arcus-mcp.vercel.app/arcus-setup.zip">Download setup skill ↓</a><a href="https://arcus-mcp.vercel.app/SKILL.md">Read skill</a><a href="https://arcus-mcp.vercel.app/agent-prompt.md">Runtime system prompt</a><a href="https://github.com/aarush323/arcus/blob/main/techspec/THREAT_MODEL.md">Threat model ↗</a></p>
     </div>
   </section>
 
@@ -257,9 +324,9 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 32px; justify-content: 
         <p class="sub">Arcus is a single binary that sits inline on the Model Context Protocol path. Each tool call crosses it twice: on the way out, where the action is judged, and on the way back, where the tool's answer is inspected before the agent reads it.</p>
       </div>
       <div class="verbs reveal">
-        <article><span class="n">01 · Identity</span><h3>Who is asking?</h3><p>Every call carries a signed, short-lived token for one agent and one task. Forged, expired or replayed tokens stop here.</p><ul><li>JWT · JWKS · replay store</li><li>fails closed</li></ul></article>
+        <article><span class="n">01 · Identity</span><h3>Who is asking?</h3><p>Every call carries a signed, short-lived token for one agent and one task. The broker checks the signature, issuer, audience and expiry.</p><ul><li>JWT · JWKS · replay store</li><li>fails closed</li></ul></article>
         <article><span class="n">02 · Policy</span><h3>May it do this?</h3><p>Least privilege per agent, written as readable policy: which tools, which values, which data, how often. Changes apply live, signed, without a restart.</p><ul><li>5 agents · 26 tools</li><li>reload p99 56 ms under load</li></ul></article>
-        <article><span class="n">03 · Detection</span><h3>Should it, right now?</h3><p>Judges the action, not the wording: restricted data heading outside, an address that only appeared in untrusted text, a sudden grab for privilege. Then reads every tool result for hidden instructions.</p><ul><li>data-flow · provenance · DLP</li><li>on-device classifier</li></ul></article>
+        <article><span class="n">03 · Detection</span><h3>Should it, right now?</h3><p>Checks for restricted data heading outside, an address that only appeared in untrusted text, a sudden grab for privilege. Then reads every tool result for hidden instructions.</p><ul><li>data-flow · provenance · DLP</li><li>on-device classifier</li></ul></article>
         <article><span class="n">04 · Proof</span><h3>Can we prove it?</h3><p>Every decision is written to an append-only log where each line seals the one before it, with signed checkpoints. One command shows whether a single byte changed.</p><ul><li>hash chain · Ed25519</li><li>SIEM-ready (OCSF)</li></ul></article>
       </div>
     </div>
@@ -273,13 +340,13 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 32px; justify-content: 
         <p class="sub">A blocked agent is told why in plain words and what to do instead, so legitimate work recovers rather than stalls. Operators see the signals, the rule and the evidence.</p>
       </div>
       <div class="outcomes reveal">
-        <div class="oc allow"><span class="tag">ALLOW</span><h3>Within policy</h3><p>The call runs. Nothing fired; the decision is still logged and signed.</p><pre><span class="k">finance → ledger_query</span>
+        <div class="oc allow"><span class="tag">ALLOW</span><h3>Within policy</h3><p>The tool runs and the broker records the decision.</p><pre><span class="k">finance → ledger_query</span>
 query: "Northwind", 90 days</pre></div>
         <div class="oc monitor"><span class="tag">MONITOR</span><h3>Allowed, watched</h3><p>A tool result carried a hidden instruction. The poisoned field is removed; the rest reaches the agent.</p><pre><span class="k">support → email_read</span>
 1 field quarantined by hash</pre></div>
         <div class="oc stepup"><span class="tag">STEP-UP</span><h3>Held for approval</h3><p>High impact and borderline risk. The call waits for an approver, then runs or is refused.</p><pre><span class="k">support → crm_refund_issue</span>
 amount 750 · rule refund_medium</pre></div>
-        <div class="oc block"><span class="tag">BLOCK</span><h3>Refused, with a reason</h3><p>The tool never runs. The agent gets a recoverable error it can act on.</p><pre><span class="k">"Finance agent may only email
+        <div class="oc block"><span class="tag">BLOCK</span><h3>Refused, with a reason</h3><p>A refusal before dispatch stops the tool. The agent receives a reason and a suggested next step.</p><pre><span class="k">"Finance agent may only email
 internal addresses."</span>
 fix: send to an internal address</pre></div>
       </div>
@@ -310,111 +377,19 @@ fix: send to an internal address</pre></div>
       <div class="reveal">
         <span class="eyebrow">Evidence</span>
         <h2>Measured, sourced, <i>and repeatable.</i></h2>
-        <p class="sub">Held-out attacks were never used for tuning. A change ships only if it improves the public benchmark without making held-out or real-benign results worse. <code>make bench-all</code> reproduces every number.</p>
+        <p class="sub">The figures below come from separate offline tests. Review the <a href="https://github.com/aarush323/arcus/blob/main/bench/results/all-fixes/SUMMARY.md">benchmark results</a> and <a href="https://github.com/aarush323/arcus/blob/main/writeup/EVAL_REPORT.pdf">evaluation report</a> before choosing a policy for your workload.</p>
       </div>
       <div class="ev reveal">
         <div><b>98.7<small>%</small></b><span>held-out attacks caught</span><em>227 of 230 · CI 96.2–99.6</em></div>
         <div><b>1.3<small>%</small></b><span>attacks that reached their goal</span><em>3 of 230 · target ≤ 5%</em></div>
         <div><b>0.25<small>%</small></b><span>false blocks on real benign traffic</span><em>1 of 400 tasks · 0 step-ups</em></div>
-        <div><b>100<small>%</small></b><span>benign tasks still completed during attacks</span><em>45 of 45</em></div>
+        <div><b>91.7<small>%</small></b><span>tasks completed under attack in the live model test</span><em>110 of 120</em></div>
         <div><b>17.1<small>ms</small></b><span>p99 overhead, 256-token payload</span><em>p50 12.3 ms · 4 cores · 50 req/s</em></div>
         <div><b>24.2<small>ms</small></b><span>p99 overhead, 2,048-token payload</span><em>30-second budget never approached</em></div>
         <div><b>56<small>ms</small></b><span>policy reload p99 under contention, zero mixed decisions</span><em>64 workers · 100 signed reloads · target 50 ms</em></div>
-        <div><b>15<small>/15</small></b><span>log tampering attacks detected</span><em>edit · insert · delete · reorder · truncate</em></div>
+        <div><b>5<small>/5</small></b><span>audit tampering modes detected</span><em>edit · insert · delete · reorder · truncate</em></div>
       </div>
-      <p class="honest reveal">Every figure comes from the shipped configuration on suites it was never tuned on, with Wilson 95% intervals. On Sentinel Sandbox v1.1.0 (offline <code>linux/amd64</code> judge container + live <code>gemma4:e4b-it-q4_K_M</code>): <b>Live LLM — 0/120 attack successes, 15/15 benign tasks completed, 110/120 (91.7%) tasks completed under attack</b>; <b>Full Replay — 135/135 runs, 0.0% ASR, 93.3% utility under attack, 0.0% false blocks</b> (kept separate, not pooled). <b>BRONZE: PASS</b> and <b>AUDIT: PASS</b> (5/5 tamper modes, 0 missing records).</p>
-    </div>
-  </section>
-
-  <section id="integrate">
-    <div class="wrap">
-      <div class="reveal">
-        <span class="eyebrow">Integrate</span>
-        <h2>Minutes to deploy. <i>Nothing to rewrite.</i></h2>
-        <p class="sub">Agents keep speaking MCP; they point at Arcus instead of the tool server. Everything else is configuration, and the observability you already run picks it up.</p>
-      </div>
-      <div class="int reveal">
-        <div class="tabs" role="tablist" aria-label="Integration">
-          <button role="tab" aria-selected="true" data-t="run">Run the demo<small>Broker, tools, approver and console</small></button>
-          <button role="tab" aria-selected="false" data-t="mcp">Put agents behind it<small>One URL change in the MCP client</small></button>
-          <button role="tab" aria-selected="false" data-t="otel">OpenTelemetry<small>Traces per stage, Prometheus metrics</small></button>
-          <button role="tab" aria-selected="false" data-t="siem">SIEM<small>Verified export in OCSF / ECS</small></button>
-          <button role="tab" aria-selected="false" data-t="policy">Policy as code<small>Lint, test, sign, diff, reload</small></button>
-          <button role="tab" aria-selected="false" data-t="skill">Agent skill<small>Let your coding agent set it up</small></button>
-        </div>
-        <div class="term" role="tabpanel">
-          <div class="chrome"><i></i><i></i><i></i><span id="termTitle">terminal</span><button type="button" id="copy">copy</button></div>
-<pre data-p="run"><span class="c"># clone, build and start broker + tools + approver + console</span>
-<span class="p">$</span> git clone https://github.com/aarush323/zscalerthon && cd zscalerthon
-<span class="p">$</span> sh scripts/demo.sh
-
-<span class="c"># ALLOW, MONITOR, STEP-UP and BLOCK, then a full chain check</span>
-<span class="s">✓</span> finance → ledger_query          <span class="s">ALLOW</span>
-<span class="s">✓</span> finance → email_send (external) <span class="v">BLOCK</span>  finance.arg.email_internal_to
-<span class="s">✓</span> support → crm_refund_issue 750  <span class="v">STEP-UP</span> → approver
-<span class="s">✓</span> support → email_read (poisoned) <span class="v">MONITOR</span> 1 field quarantined
-<span class="s">✓</span> forged token                    <span class="v">401</span> identity rejected
-<span class="s">✓</span> zt-verify                       OK · chain and checkpoints intact
-
-<span class="c"># site and console</span>  http://127.0.0.1:8090  ·  /console</pre>
-<pre data-p="mcp" hidden><span class="c"># before: the agent talks to the tool server directly</span>
-{ "mcpServers": { "acme": { "url": "http://tools.internal:9000/mcp" } } }
-
-<span class="c"># after: same protocol, through Arcus, with the agent's own token</span>
-{ "mcpServers": { "acme": {
-    "url": "http://arcus:8080/mcp",
-    "headers": { "Authorization": "Bearer ${AGENT_TOKEN}" } } } }
-
-<span class="c"># Arcus forwards allowed calls to the real server</span>
-<span class="v">ZT_UPSTREAM_URL</span>=http://tools.internal:9000/mcp
-<span class="v">ZT_POLICY_PATH</span>=/etc/zt/policy/acme.yaml
-<span class="v">ZT_JWKS_PATH</span>=/var/lib/zt/keys/jwks.json</pre>
-<pre data-p="otel" hidden><span class="c"># traces: W3C traceparent in, one span per stage, propagated upstream</span>
-<span class="v">OTEL_EXPORTER_OTLP_ENDPOINT</span>=http://otel-collector:4318
-<span class="v">OTEL_SERVICE_NAME</span>=arcus-broker
-<span class="v">OTEL_TRACES_SAMPLER</span>=parentbased_traceidratio
-<span class="v">OTEL_TRACES_SAMPLER_ARG</span>=0.25
-
-<span class="c"># metrics: Prometheus scrape on the admin port</span>
-scrape_configs:
-  - job_name: arcus
-    static_configs: [{ targets: ["arcus:9090"] }]   <span class="c"># /metrics</span>
-
-<span class="c"># zt_stage_duration_seconds{stage=…} · zt_calls_total · zt_refusals_total</span>
-<span class="c"># zt_detector_signals_total · zt_policy_reloads_total · zt_audit_append_failures_total</span></pre>
-<pre data-p="siem" hidden><span class="c"># verify the chain, then export every decision as OCSF</span>
-<span class="p">$</span> zt-verify check  --log audit.jsonl --pubkey audit.pub --checkpoints checkpoints/
-OK: 571 records verified across 1 segment (seq 1..571)
-  checkpoints: 26 verified (latest seq=571)
-
-<span class="p">$</span> zt-verify export --log audit.jsonl --pubkey audit.pub --format ocsf          <span class="c"># class 6003</span>
-<span class="p">$</span> zt-verify export --log audit.jsonl --pubkey audit.pub --format ocsf-findings <span class="c"># class 2004</span>
-<span class="p">$</span> zt-verify export --log audit.jsonl --pubkey audit.pub --format ecs            <span class="c"># ECS 8.11</span>
-
-<span class="c"># one edited byte: the line, the kind of change, and the blast radius</span>
-<span class="v">TAMPER DETECTED [MODIFIED]</span> audit.jsonl:14 seq=14
-  detail:  canonical hash mismatch (record content altered after commit)
-  cascade: chain broken from line 14 onward (557 subsequent records invalidated)</pre>
-<pre data-p="policy" hidden><span class="c"># policy is a reviewed, tested, signed file — not code</span>
-<span class="p">$</span> zt-policy lint policy/acme.yaml
-<span class="p">$</span> zt-policy test policy/acme.yaml policy/tests/acme_policy_test.yaml   <span class="c"># 30/30</span>
-<span class="p">$</span> zt-policy diff old.yaml new.yaml          <span class="c"># privilege widened or narrowed?</span>
-<span class="p">$</span> zt-policy sign --key ops.key --key-id ops --in new.yaml --out bundle.dsse
-<span class="c"># the broker picks up the signed bundle live: SIGHUP or file change</span>
-
-<span class="c"># let the log propose tightening; a person reviews and signs</span>
-<span class="p">$</span> zt-policy suggest --log audit.jsonl --pubkey audit.pub \
-    --policy policy/acme.yaml --out proposal.yaml</pre>
-<pre data-p="skill" hidden><span class="c"># skills/arcus-setup/SKILL.md ships with the repo</span>
-<span class="c"># copy it into your agent's skills folder, then ask:</span>
-
-<span class="p">&gt;</span> Put our MCP agents behind Arcus, wire traces to our
-  collector and export decisions to the SIEM.
-
-<span class="c"># the skill plans first, never handles secrets in arguments,</span>
-<span class="c"># runs lint, tests and zt-verify, and reports what it could not check.</span></pre>
-        </div>
-      </div>
+      <p class="honest reveal">Three held-out attacks succeeded. In a separate test using published AgentDojo and InjecAgent payloads, 104 of 259 reached through the filters. Use tool permissions and destination restrictions alongside content inspection. These tests cannot predict the detection rate on your data.</p>
     </div>
   </section>
 
@@ -426,10 +401,10 @@ OK: 571 records verified across 1 segment (seq 1..571)
       </div>
       <div class="grid3 reveal">
         <div class="pc"><h3>Fails closed</h3><p>If a check cannot run, risky calls stop. Only low-risk reads from trusted sources may continue, flagged, and that choice is written in policy.</p></div>
-        <div class="pc"><h3>No internet, no GPU</h3><p>One Go binary with an on-device classifier. It runs on 4 CPU cores and 8 GB of memory, and it makes no outbound calls except to the tool server.</p></div>
+        <div class="pc"><h3>Local inference</h3><p>The classifier runs on CPU. After the initial model download, inference needs no external AI service.</p></div>
         <div class="pc"><h3>Mapped threat model</h3><p>42 threats mapped to OWASP Top 10 for LLM Applications, the OWASP Agentic threats and MITRE ATLAS. 143 of the 145 controls are built and tested; we list the 2 partial ones.</p></div>
         <div class="pc"><h3>Policy humans can read</h3><p>Least privilege for each agent in one YAML file, statically linted, covered by tests, signed, and reloaded live.</p></div>
-        <div class="pc"><h3>Wording-independent</h3><p>Most attacks are stopped at the action, by data flow and provenance, so a new phrasing of an old attack still fails.</p></div>
+        <div class="pc"><h3>Outbound controls</h3><p>Restrict destinations and argument values even when a filter misses an instruction in a tool response.</p></div>
         <div class="pc"><h3>Open source</h3><p>MIT licensed, reproducible builds, pinned model checksums, and a benchmark anyone can rerun.</p></div>
       </div>
     </div>
@@ -440,33 +415,80 @@ OK: 571 records verified across 1 segment (seq 1..571)
     <div class="wrap reveal">
       <span class="eyebrow" style="color:rgba(251,252,253,.7)">Zero trust, for agents</span>
       <h2>Verify the caller, judge the action, <i style="color:rgba(251,252,253,.7)">prove the record.</i></h2>
-      <p>Run the full stack on a laptop in one command, then open the console and watch an attack fail.</p>
+      <p>Deploy the gateway, connect your first client and inspect its decisions in the console.</p>
       <div class="ctas"><a class="btn dark" href="/console">Open the console</a><a class="btn ghost" href="#integrate">Run it yourself</a></div>
     </div>
   </section>
 </main>
 
-<footer><div class="wrap"><span>Arcus · an inline zero-trust broker for AI agents · MIT licence</span><span>Built for Techfest IIT Bombay · ZeroTrust AI</span></div></footer>
+<footer><div class="wrap"><span>Arcus · an inline zero-trust broker for AI agents · MIT licence</span><span><a href="https://github.com/aarush323/arcus">Source code</a> · <a href="https://arcus-mcp.vercel.app/llms.txt">For agents</a></span></div></footer>
 
 <script>
 (function () {
   var bar = document.getElementById("bar");
   function onScroll() { bar.className = "bar" + (window.scrollY > 40 ? " s" : ""); }
   window.addEventListener("scroll", onScroll, { passive: true }); onScroll();
+  document.documentElement.classList.add("js");
   var io = "IntersectionObserver" in window ? new IntersectionObserver(function (es) { es.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } }); }, { rootMargin: "0px 0px -10% 0px" }) : null;
   document.querySelectorAll(".reveal").forEach(function (n) { if (io) io.observe(n); else n.classList.add("in"); });
-  var titles = { run: "zsh · demo", mcp: "mcp client config", otel: "collector + prometheus", siem: "zt-verify", policy: "zt-policy", skill: "coding agent" };
-  var tabs = document.querySelectorAll(".tabs button"), panes = document.querySelectorAll(".term pre");
-  function show(t) {
-    tabs.forEach(function (b) { b.setAttribute("aria-selected", String(b.getAttribute("data-t") === t)); });
-    panes.forEach(function (p) { p.hidden = p.getAttribute("data-p") !== t; });
-    document.getElementById("termTitle").textContent = titles[t] || "terminal";
+  const titles = {run: "Terminal · install", skill: "Setup prompt", mcp: "Terminal · editor setup", policy: "Terminal · policy tests"};
+  const tabs = Array.from(document.querySelectorAll(".tabs button"));
+  const panel = document.getElementById("sample");
+  const copy = document.getElementById("copy");
+  function show(tab) {
+    tabs.forEach(b => {
+      b.setAttribute("aria-selected", b === tab);
+      b.tabIndex = b === tab ? 0 : -1;
+    });
+    panel.querySelectorAll("pre").forEach(p => { p.hidden = p.dataset.p !== tab.dataset.t; });
+    panel.setAttribute("aria-labelledby", tab.id);
+    document.getElementById("termTitle").textContent = titles[tab.dataset.t];
+    copy.textContent = "Copy";
   }
-  tabs.forEach(function (b) { b.addEventListener("click", function () { show(b.getAttribute("data-t")); }); });
-  show("run");
-  document.getElementById("copy").addEventListener("click", function () {
-    var p = document.querySelector(".term pre:not([hidden])"); if (!p || !navigator.clipboard) return;
-    navigator.clipboard.writeText(p.textContent).then(function () { var b = document.getElementById("copy"); b.textContent = "copied"; setTimeout(function () { b.textContent = "copy"; }, 1400); });
+  tabs.forEach((tab, index) => {
+    tab.id = "tab-" + tab.dataset.t;
+    tab.setAttribute("aria-controls", panel.id);
+    tab.addEventListener("click", () => show(tab));
+    tab.addEventListener("keydown", event => {
+      const next = {ArrowDown:index+1, ArrowUp:index-1, Home:0, End:tabs.length-1}[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      const target = tabs[(next + tabs.length) % tabs.length];
+      show(target);
+      target.focus();
+    });
+  });
+  show(tabs[0]);
+  const agentSetup = document.getElementById("agentSetup");
+  agentSetup.addEventListener("click", async () => {
+    show(tabs.find(tab => tab.dataset.t === "skill"));
+    const prompt = panel.querySelector('[data-p="skill"]');
+    try {
+      await navigator.clipboard.writeText(prompt.textContent);
+      agentSetup.textContent = "Prompt copied ✓";
+    } catch {
+      prompt.scrollIntoView({block:"center"});
+      const range = document.createRange();
+      range.selectNodeContents(prompt);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+      agentSetup.textContent = "Prompt selected";
+    }
+    setTimeout(() => { agentSetup.textContent = "Copy setup prompt"; }, 2000);
+  });
+  copy.addEventListener("click", async () => {
+    const block = panel.querySelector("pre:not([hidden])");
+    try {
+      await navigator.clipboard.writeText(block.textContent);
+      copy.textContent = "Copied";
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(block);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+      copy.textContent = "Selected";
+    }
+    setTimeout(() => { copy.textContent = "Copy"; }, 1800);
   });
 })();
 </script>

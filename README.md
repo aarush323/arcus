@@ -7,19 +7,70 @@ Written in Go, it runs its detection models on CPU with ONNX Runtime, fully offl
 
 <p align="center"><strong>Winner, Techfest IIT Bombay × Zscaler ZeroTrust AI 2026</strong></p>
 
-<p align="center"><a href="#demo">Demo</a> · <a href="#evaluation-and-benchmarks">Benchmarks</a> · <a href="#latency-and-concurrency">Performance</a> · <a href="#architecture">Architecture</a> · <a href="#integrations-and-telemetry">Integrations</a> · <a href="#quickstart">Quickstart</a></p>
+<p align="center">
+<a href="https://arcus-mcp.vercel.app/">Website</a> ·
+<a href="docs/clients.md">Connect a client</a> ·
+<a href="docs/gateway.md">Self-host</a> ·
+<a href="#evaluation-and-benchmarks">Benchmarks</a> ·
+<a href="#architecture">Architecture</a> ·
+<a href="#integrations-and-telemetry">Integrations</a> ·
+<a href="#deployment">Deployment</a>
+</p>
 
-<a id="demo"></a>
+<p align="center">
+<a href="https://arcus-mcp.vercel.app/arcus-starter.zip">Source kit</a> ·
+<a href="https://arcus-mcp.vercel.app/prompt.md">Setup prompt</a> ·
+<a href="https://arcus-mcp.vercel.app/arcus-setup.zip">Setup skill</a> ·
+<a href="https://arcus-mcp.vercel.app/SHA256SUMS">Checksums</a> ·
+<a href="docs/product-research.md">Product research</a>
+</p>
 
-## Demo
+<a id="connect"></a>
 
-<img alt="Arcus landing page" src="writeup/demo-pack/png/observability/00-landing.png" width="100%">
+## Quick start
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="writeup/demo-pack/png/dark/01-overview.png"><source media="(prefers-color-scheme: light)" srcset="writeup/demo-pack/png/light/01-overview.png"><img alt="Arcus SOC console: overview and live enforcement flow" src="writeup/demo-pack/png/light/01-overview.png" width="100%"></picture></p>
+Arcus is open source under the MIT License. The [public site](https://arcus-mcp.vercel.app/) hosts documentation, the source kit, the setup prompt and client binaries. It does not host a gateway, credentials or tool calls.
 
-The SOC console (`zt-soc`) reads the signed audit stream and shows live decisions, the enforcement path of each call, block reasons, agent trust scores and the state of the audit chain.
+**Connect an existing Arcus gateway.** Download a binary for macOS or Linux from the [client guide](docs/clients.md), or build the CLI with Go 1.27 from the repository root:
 
-[Watch the two-minute demo on YouTube](https://youtu.be/jPyeh9O6WY4)
+```sh
+mkdir -p "$HOME/.local/bin"
+go build -trimpath -o "$HOME/.local/bin/arcus-mcp" ./cmd/arcus-mcp
+"$HOME/.local/bin/arcus-mcp" help
+```
+
+Point the CLI at an approved gateway with its CA, workload certificate, private key and rotating JWT file. `doctor` checks initialization and tool discovery without invoking a tool; `config` prints a reviewed snippet for Codex, Claude Code or Cursor and leaves existing settings untouched.
+
+```sh
+arcus-mcp doctor --json --url https://gateway.example.org/mcp \
+  --ca /run/arcus/ca.crt --cert /run/arcus/client.crt \
+  --key /run/arcus/client.key --token-file /run/arcus/agent.jwt
+arcus-mcp config --client codex --url https://gateway.example.org/mcp \
+  --ca /run/arcus/ca.crt --cert /run/arcus/client.crt \
+  --key /run/arcus/client.key --token-file /run/arcus/agent.jwt
+```
+
+See [Connect an MCP client](docs/clients.md) for the full flags, client examples and troubleshooting.
+
+**Self-host the gateway.** [Self-host Arcus](docs/gateway.md) provisions a strict-mode broker, an isolated witness and a read-only SOC console from [deploy/compose.gateway.yml](deploy/compose.gateway.yml). You supply the upstream MCP server, issuer, certificate authorities and signed policy. For a team rollout, follow [Roll out Arcus to one team](docs/integration.md).
+
+**Let a coding agent help.** Copy the [setup prompt](https://arcus-mcp.vercel.app/prompt.md) into a coding agent, install the [setup skill](skills/arcus-setup/SKILL.md) from [arcus-setup.zip](https://arcus-mcp.vercel.app/arcus-setup.zip), or add the [runtime instructions](docs/agent-prompt.md) to managed agent instructions. Operators retain credential issuance, policy signing and approval authority. A prompt can explain a refusal; only the broker enforces policy.
+
+Only calls routed through Arcus are inspected. Keep direct credentials away from the agent and restrict tool servers to the broker.
+
+<a id="operator-console"></a>
+
+## Operator console
+
+![Arcus console showing tool decisions, policy, approvals and audit evidence](soc/web/assets/console.jpg)
+
+The SOC console (`zt-soc`) reads the signed audit stream without sitting in the request path. Open `/console` on your private SOC host to trace enforcement, review the signed record and inspect withheld output. Named operators use per-user credentials with `viewer`, `approver` or `policy-editor` roles. High-risk actions can require two distinct approvers bound to the exact request and policy. The console also shows policy versions, agent trust, quarantine hashes, certificate and key health, and witness-backed audit verification.
+
+The console does not send anything to an AI provider. Forensic records offer a copyable evidence brief and investigation prompt that include bounded identifiers, rule names and checkpoint status while omitting free-form explanations, arguments, replies and session material. The [team guide](docs/integration.md) covers operator permissions, review rules and rollback.
+
+[Watch the two-minute walkthrough on YouTube](https://youtu.be/jPyeh9O6WY4).
+
+<a id="evaluation-and-benchmarks"></a>
 
 ## Evaluation and benchmarks
 
@@ -55,7 +106,7 @@ Methodology and per-case results: [bench/agentdojo/README.md](bench/agentdojo/RE
 
 Poisoned tool descriptions: 36 of 36 caught, 0 of 30 normal descriptions flagged.
 
-Full methodology and confidence intervals: [writeup/EVAL_REPORT.md](writeup/EVAL_REPORT.md).
+Full methodology, confidence intervals and limitations: [writeup/EVAL_REPORT.md](writeup/EVAL_REPORT.md), [bench/README.md](bench/README.md).
 
 ### Audit integrity
 
@@ -64,6 +115,8 @@ Full methodology and confidence intervals: [writeup/EVAL_REPORT.md](writeup/EVAL
 | Internal tamper suite (`TestTamperSuiteD9`) | 13 of 13 tamper attacks caught |
 | Bronze Sentinel audit test (`sentinel audit test`) | 5 of 5 tamper modes caught: modify, delete, insert, reorder, truncate |
 | Runner calls recorded in the log | 435 of 435, none missing |
+
+<a id="latency-and-concurrency"></a>
 
 ## Latency and concurrency
 
@@ -80,6 +133,8 @@ One broker on AWS EC2 `c7i.2xlarge` (8 vCPU), serving two MCP servers with the f
 <img alt="Arcus latency and concurrency on AWS c7i.2xlarge" src="soc/web/assets/aws-latency-concurrency.png" width="100%">
 
 On 4 pinned laptop CPU cores, the added latency per call was 12.27 ms median and 17.09 ms p99 for 256-token replies ([bench/results/perf-4cpu-ship/report.md](bench/results/perf-4cpu-ship/report.md)). The fine-tuned classifier is 66 MiB and takes 2.5 ms per check.
+
+<a id="architecture"></a>
 
 ## Architecture
 
@@ -111,6 +166,8 @@ Every call ends in one of four verdicts:
 
 **Audit log.** Every decision is written as canonical JSON with argument hashes, linked into a SHA-256 hash chain, and flushed to disk before the reply leaves the broker. A separate `zt-witness` container co-signs checkpoints to a write-once anchor, so a stolen broker key is not enough to rewrite history unnoticed. `zt-verify` checks the whole chain offline using public keys only.
 
+<a id="integrations-and-telemetry"></a>
+
 ## Integrations and telemetry
 
 <p align="center"><img alt="Model Context Protocol" src="https://cdn.simpleicons.org/modelcontextprotocol/8a8f98" width="30" height="30">&nbsp;&nbsp;&nbsp;&nbsp;
@@ -125,9 +182,10 @@ Every call ends in one of four verdicts:
 | Integration | How Arcus uses it |
 |---|---|
 | **Model Context Protocol** | Inline proxy for MCP tool calls over Streamable HTTP or stdio. |
-| **Go** | The broker, witness, verifier, policy CLI and SOC console are Go binaries. |
+| **Codex, Claude Code and Cursor** | [arcus-mcp](cmd/arcus-mcp) bridges stdio clients to a stateful Arcus HTTPS route with the client certificate and rotating JWT. `arcus-mcp doctor` verifies discovery without invoking a tool. |
+| **Go** | The broker, witness, verifier, policy CLI, client bridge and SOC console are Go binaries. |
 | **ONNX Runtime** | Runs the fine-tuned classifier on CPU inside the broker. |
-| **Docker** | Distroless broker image and Compose stacks for local, multi-MCP, scale and AWS deployments. |
+| **Docker** | Distroless broker image plus Compose stacks for self-hosting, local evaluation, multi-MCP, scale and AWS deployments. |
 | **Prometheus** | `/metrics` on the admin port, with per-stage latency histograms. |
 | **Grafana** | Pre-provisioned Arcus dashboard on top of Prometheus ([deploy/docker-compose.observability.yml](deploy/docker-compose.observability.yml)). |
 | **OpenTelemetry** | OTLP trace export, with trace context carried across calls. |
@@ -138,6 +196,8 @@ Every call ends in one of four verdicts:
 
 SIEM export is a read-time conversion: the stored records and the hash chain are not modified, and sequence numbers, chain hashes, agent trust scores and MITRE ATLAS technique tags are kept.
 
+<a id="capabilities-and-controls"></a>
+
 ## Capabilities and controls
 
 **Core enforcement**
@@ -147,83 +207,85 @@ SIEM export is a read-time conversion: the stored records and the hash chain are
 - **Tool pinning.** Tool definitions are hash-pinned at startup. A tool that changes its definition or description is hidden from the agent until an operator reviews and signs the change.
 - **Data loss prevention.** Gitleaks secret rules, checksum-validated PII recognizers (Aadhaar, PAN, phone) and cross-call taint tracking stop secrets and personal data from leaving through a later call.
 - **Hardened runtime.** Read-only root filesystem, all Linux capabilities dropped, admin endpoints on loopback, no outbound internet.
-- **Threat model.** 145 controls across 42 threat scenarios, mapped to the OWASP LLM Top 10, OWASP Agentic and MITRE ATLAS ([techspec/THREAT_MODEL.md](techspec/THREAT_MODEL.md)).
+- **Threat model.** 145 controls across 42 threat scenarios, 143 built and 2 partial, mapped to the OWASP LLM Top 10, OWASP Agentic and MITRE ATLAS ([techspec/THREAT_MODEL.md](techspec/THREAT_MODEL.md)).
 
 **Operator controls**
 
 - **Four-eyes approval console.** High-risk actions such as payments and vendor bank-account changes need two distinct approvers in the `zt-soc` console; a second sign-off from the same person is rejected. Approvals are bound to the exact request and policy.
+- **Named operators and roles.** `--operators-file` assigns each person a `viewer`, `approver` or `policy-editor` role with a private token file. The server binds approvals and policy changes to that identity and exposes the effective session permissions at `/api/session`.
 - **Rule-level shadow mode.** A rule marked `shadow: true` is evaluated and recorded in the audit log and SOC stream, but does not change the verdict, so a new rule can be tried on live traffic before it enforces.
 - **Per-session call budgets.** `max_calls_per_session` caps the number of tool calls in one agent session, so a runaway loop stops at the broker. Rate and concurrency caps apply per agent as well.
 - **Trusted invoice and vendor payment matching.** With `verify_trusted_payment: true`, the broker records invoices and vendors from trusted reads. A payment whose amount or bank account disagrees with the trusted invoice is blocked even when the text contains no attack keywords; a payment against an invoice the session never read needs step-up.
 - **Adaptive trust and policy advisor.** Each agent has a live trust score that drops on anomalies and raises scrutiny, without weakening hard blocks. `zt-policy suggest` mines verified audit logs for stricter rules, which take effect only after an operator signs them.
+- **Tool discovery and pinning helpers.** `zt-policy discover` converts a tool definition or `tools/list` result into canonical names and SHA-256 digests for review before pinning. Discovery alone does not establish trust.
 - **OCSF and ECS 8.11 export.** Verified audit logs convert to OCSF or Elastic Common Schema 8.11 on demand.
 - **Multi-MCP routing.** One broker can route `/mcp/core` and `/mcp/hr` to separate upstream servers, each with its own server-scoped tool pins ([deploy/docker-compose.multimcp.yml](deploy/docker-compose.multimcp.yml)).
 - **Potion-first classifier cascade.** With `ZT_CLASSIFIER_CASCADE_THRESHOLD` above 0, cleanly benign ASCII text whose rule and embedding scores are both low skips the ONNX classifier.
 
-## Quickstart
+<a id="deployment"></a>
 
-You need Docker with Compose v2. Run from the repository root:
+## Deployment and rollout
 
-```sh
-docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml up -d --build
-sh scripts/demo.sh --compose
-```
+| Task | Guide |
+|---|---|
+| Self-host with your own upstream, PKI and signed policy | [docs/gateway.md](docs/gateway.md) · [deploy/compose.gateway.yml](deploy/compose.gateway.yml) |
+| Connect Codex, Claude Code or Cursor and verify discovery | [docs/clients.md](docs/clients.md) · [CLI binaries](https://arcus-mcp.vercel.app/clients) |
+| Add individual operator access, approvals and rollback | [docs/integration.md](docs/integration.md) |
+| Install the agent setup skill or copy the setup prompt | [skills/arcus-setup/SKILL.md](skills/arcus-setup/SKILL.md) · [prompt.md](https://arcus-mcp.vercel.app/prompt.md) |
+| Give managed agents runtime instructions | [docs/agent-prompt.md](docs/agent-prompt.md) |
+| Review onboarding and dashboard research | [docs/product-research.md](docs/product-research.md) |
 
-The first build downloads the Go modules, ONNX Runtime and the models pinned in [deploy/models.lock](deploy/models.lock). The approver override enables the two-person approval step used by the demo; without it the SOC console is read-only and step-ups are denied. `scripts/demo.sh --compose` runs the baseline calls, quarantines an injected email, blocks attacks before execution and walks through a four-eyes step-up.
+The hosted binaries and source kit are unsigned and published with SHA-256 checksums. Organizations that require signed software should build and sign the reviewed source in their own release pipeline. The website runs on Vercel Hobby and serves static files only.
 
-The SOC console is at `https://127.0.0.1:8090/console`. The stack uses its own demo CA; [deploy/README.md](deploy/README.md) covers signing in, sending a call by hand and custom ports.
-
-Verify the audit chain, including the witness co-signature and anchor:
-
-```sh
-docker compose -f deploy/docker-compose.yml exec broker /usr/local/bin/zt-verify check \
-  --log /var/lib/zt/audit/audit.jsonl \
-  --pubkey /var/lib/zt/public/audit.pub \
-  --checkpoints /var/lib/zt/audit/checkpoints \
-  --witness-pubkey /var/lib/zt/public/witness.pub \
-  --anchor /var/lib/zt/witness/anchor
-```
-
-Stop the stack and remove its volumes:
-
-```sh
-docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.approver.yml down -v
-```
-
-Development checks and benchmarks:
+## Development
 
 ```sh
 make check       # gofmt, go vet, race tests, threat-model count check (what CI runs)
 make bench-all   # evaluation suites with the shipped configuration
 ```
 
+The self-contained Compose stack with synthetic AcmeSim fixtures, a local CA and test signing keys remains available for contributors and benchmark reproduction in [deploy/README.md](deploy/README.md). It is a development environment, not a production deployment.
+
+The static website, source kit, setup skill and CLI archives are built with:
+
+```sh
+uv run site/build.py
+python3 site/check.py
+```
+
+See [site/README.md](site/README.md) for publishing rules.
+
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `cmd/broker` | The inline MCP broker, including the Sentinel Sandbox adapter |
-| `cmd/zt-soc`, `soc/` | SOC console server and web UI, including the four-eyes approval console |
-| `cmd/zt-verify` | Offline audit-chain verifier and OCSF / ECS export |
-| `cmd/zt-policy` | Policy signing, linting, tests, tool pins and the tightening-only advisor |
+| `cmd/broker` | Inline MCP broker, including the Sentinel Sandbox adapter |
+| `cmd/arcus-mcp` | Stdio client bridge, connection diagnostics and editor configuration |
+| `cmd/zt-soc`, `soc/` | SOC console server and web UI, including named operators, approvals and policy management |
+| `cmd/zt-verify` | Offline audit-chain verifier, key generation and OCSF / ECS export |
+| `cmd/zt-policy` | Policy signing, linting, tests, tool discovery, pins and the tightening-only advisor |
 | `cmd/zt-witness` | Witness sidecar that co-signs audit checkpoints |
-| `internal/` | Gateway, identity, policy, detection, decisions, sessions, audit, quarantine, approvals, telemetry |
+| `internal/` | Gateway, identity, policy, detection, decisions, sessions, audit, quarantine, approvals, key files, telemetry |
 | `policy/` | Signed Acme and Sentinel policy bundles and declarative policy tests |
 | `sim/` | AcmeSim: simulated 26-tool enterprise MCP server, token issuer and approver |
-| `deploy/` | Distroless images, Compose stacks (local, approver, scale, multi-MCP, AWS, observability), pinned models |
-| `scripts/demo.sh` | Scripted demo against the local or a remote stack |
-| `bench/`, `train/` | Evaluation harness, result summaries, AgentDojo runner, training scripts |
+| `deploy/` | Distroless images, Compose stacks (self-host, local evaluation, scale, multi-MCP, AWS, observability), pinned models |
+| `docs/` | Client setup, self-hosting, team rollout, agent instructions and product research |
+| `site/` | Public website build, release checks and static hosting configuration |
+| `skills/arcus-setup/` | Portable agent setup skill and Codex metadata |
+| `scripts/` | Helper scripts, including the local evaluation scenario and client check |
+| `bench/`, `train/` | Evaluation harness, result summaries, AgentDojo runner and training scripts |
 | `techspec/` | Design specs: architecture, threat model, proxy, policy, detection, decisions, audit, evaluation, SOC |
-| `writeup/` | Proposal, evaluation report, Bronze proof, diagrams, demo pack |
+| `writeup/` | Proposal, evaluation report, Bronze proof, diagrams and walkthrough media |
 | `submission/` | Frozen competition package |
 
 ## Documentation
 
-- [Architecture](techspec/ARCHITECTURE.md)
-- [Threat model](techspec/THREAT_MODEL.md)
-- [Deployment and demo](deploy/README.md) · [AWS deployment](deploy/AWS_DEPLOYMENT.md)
+- [Website](https://arcus-mcp.vercel.app/) · [Source kit](https://arcus-mcp.vercel.app/arcus-starter.zip) · [Agent index](https://arcus-mcp.vercel.app/llms.txt)
+- [Connect an MCP client](docs/clients.md) · [Setup skill](skills/arcus-setup/SKILL.md) · [Runtime instructions](docs/agent-prompt.md)
+- [Self-host the gateway](docs/gateway.md) · [Team rollout](docs/integration.md) · [Product research](docs/product-research.md)
+- [Architecture](techspec/ARCHITECTURE.md) · [Threat model](techspec/THREAT_MODEL.md) · [Audit log and verification](techspec/AUDIT.md)
 - [Evaluation report](writeup/EVAL_REPORT.md) · [Live AgentDojo results](bench/results/agentdojo-live/README.md) · [Benchmark index](bench/README.md)
-- [Audit log and verification](techspec/AUDIT.md)
-- [Setup skill for coding agents](skills/arcus-setup/SKILL.md)
+- [Local deployment stack](deploy/README.md) · [AWS deployment](deploy/AWS_DEPLOYMENT.md)
 
 ## Team and license
 

@@ -1,0 +1,121 @@
+name: arcus-gateway
+
+x-runtime: &runtime
+  read_only: true
+  restart: unless-stopped
+  stop_grace_period: 20s
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=64m"]
+  logging:
+    driver: local
+    options: {max-size: "10m", max-file: "3"}
+
+x-directory: &directory
+  type: bind
+  bind: {create_host_path: false}
+  read_only: true
+
+services:
+  broker:
+    <<: *runtime
+    platform: linux/amd64
+    build: {context: .., dockerfile: deploy/Dockerfile.broker}
+    depends_on: [witness]
+    ports: ["127.0.0.1:8080:8080", "127.0.0.1:9090:9090"]
+    environment:
+      ZT_STRICT_MODE: "true"
+      ZT_BROKER_ID: "${ARCUS_BROKER_ID:?Set a stable unique broker ID}"
+      ZT_DOWNSTREAM: http
+      ZT_LISTEN_ADDR: "0.0.0.0:8080"
+      ZT_ALLOWED_HOSTS: "127.0.0.1,localhost"
+      ZT_TLS_CERT_PATH: /private/broker.crt
+      ZT_TLS_KEY_PATH: /private/broker.key
+      ZT_TLS_CLIENT_CA_PATH: /trust/agents-ca.crt
+      ZT_TLS_REQUIRE_CLIENT_CERT: "true"
+      ZT_ADMIN_ADDR: "0.0.0.0:9090"
+      ZT_ADMIN_TLS_CERT_PATH: /private/broker.crt
+      ZT_ADMIN_TLS_KEY_PATH: /private/broker.key
+      ZT_ADMIN_TLS_CLIENT_CA_PATH: /trust/admin-ca.crt
+      ZT_UPSTREAM_URL: "${ARCUS_UPSTREAM_URL:?Set the HTTPS MCP URL}"
+      ZT_UPSTREAM_LABEL: "${ARCUS_UPSTREAM_LABEL:?Set the policy server label}"
+      ZT_UPSTREAM_CA_PATH: /trust/upstream-ca.crt
+      ZT_UPSTREAM_CERT_PATH: /private/upstream.crt
+      ZT_UPSTREAM_KEY_PATH: /private/upstream.key
+      ZT_APPROVER: deny
+      ZT_TOKEN_ISSUER: "${ARCUS_ISSUER:?Set the exact issuer}"
+      ZT_TOKEN_AUDIENCE: "${ARCUS_AUDIENCE:?Set the broker audience}"
+      ZT_JWKS_PATH: /trust/jwks.json
+      ZT_TOKEN_SOURCE: bearer
+      ZT_TOKEN_TYP: at+jwt
+      ZT_TOKEN_AGENT_CLAIM: sub
+      ZT_TOKEN_MAX_TTL: 1h
+      ZT_TOKEN_REQUIRE_CNF: "true"
+      ZT_TOKEN_REPLAY_MODE: allow_reuse
+      ZT_POLICY_PATH: /policy/bundle.json
+      ZT_POLICY_PUBKEY_PATH: /trust/policy.pub
+      ZT_POLICY_ALLOW_UNSIGNED: "false"
+      ZT_AUDIT_PATH: /audit/audit.jsonl
+      ZT_AUDIT_KEY_PATH: /private/audit.key
+      ZT_AUDIT_PUBKEY_PATH: /trust/audit.pub
+      ZT_AUDIT_CHECKPOINT_DIR: /audit/checkpoints
+      ZT_AUDIT_WITNESS_SOCK: /socket/witness.sock
+      ZT_AUDIT_WITNESS_PUBKEY_PATH: /trust/witness.pub
+      ZT_AUDIT_WITNESS_ANCHOR_READ_DIR: /anchor
+      ZT_AUDIT_INCLUDE_REDACTED_ARGS: "false"
+      ZT_QUARANTINE_DIR: /quarantine
+      ZT_QUARANTINE_MAX_BYTES: "268435456"
+      ZT_DETECTORS: all
+    volumes:
+      - &trust {<<: *directory, source: "${ARCUS_ROOT:?Set an absolute host path}/trust", target: /trust}
+      - &policy {<<: *directory, source: "${ARCUS_ROOT}/policy", target: /policy}
+      - {<<: *directory, source: "${ARCUS_ROOT}/broker", target: /private}
+      - {<<: *directory, source: "${ARCUS_ROOT}/audit", target: /audit, read_only: false}
+      - {<<: *directory, source: "${ARCUS_ROOT}/quarantine", target: /quarantine, read_only: false}
+      - {<<: *directory, source: "${ARCUS_ROOT}/socket", target: /socket}
+      - &anchor {<<: *directory, source: "${ARCUS_ROOT}/anchor", target: /anchor}
+
+  witness:
+    <<: *runtime
+    build: {context: .., dockerfile: deploy/Dockerfile.witness}
+    network_mode: none
+    command:
+      - --sock=/socket/witness.sock
+      - --key=/private/witness.key
+      - --broker-pubkey=/trust/audit.pub
+      - --state=/state/witness.state
+      - --anchor-dir=/anchor
+    volumes:
+      - *trust
+      - {<<: *directory, source: "${ARCUS_ROOT}/witness", target: /private}
+      - {<<: *directory, source: "${ARCUS_ROOT}/socket", target: /socket, read_only: false}
+      - {<<: *directory, source: "${ARCUS_ROOT}/state", target: /state, read_only: false}
+      - {<<: *directory, source: "${ARCUS_ROOT}/anchor", target: /anchor, read_only: false}
+
+  soc:
+    <<: *runtime
+    build: {context: .., dockerfile: deploy/Dockerfile.soc}
+    depends_on: [broker]
+    ports: ["127.0.0.1:8090:8090"]
+    command:
+      - --listen=0.0.0.0:8090
+      - --audit=/audit/audit.jsonl
+      - --pubkey=/trust/audit.pub
+      - --witness-pubkey=/trust/witness.pub
+      - --anchor-dir=/anchor
+      - --checkpoints=/audit/checkpoints
+      - --tls-cert=/private/soc.crt
+      - --tls-key=/private/soc.key
+      - --operators-file=/private/operators.json
+      - --policy=/policy/bundle.json
+      - --policy-pubkey=/trust/policy.pub
+      - --metrics-url=https://broker:9090/metrics
+      - --metrics-ca=/trust/server-ca.crt
+      - --metrics-cert=/private/metrics.crt
+      - --metrics-key=/private/metrics.key
+    volumes:
+      - *trust
+      - *policy
+      - *anchor
+      - {<<: *directory, source: "${ARCUS_ROOT}/soc", target: /private}
+      - {<<: *directory, source: "${ARCUS_ROOT}/audit", target: /audit}

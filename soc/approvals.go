@@ -433,6 +433,7 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid decide request JSON", http.StatusBadRequest)
 		return
 	}
+	dr.ApproverID = actorID(r, dr.ApproverID)
 	if strings.TrimSpace(dr.ApproverID) == "" {
 		http.Error(w, "approver_id is required", http.StatusBadRequest)
 		return

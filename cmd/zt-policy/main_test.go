@@ -77,14 +77,22 @@ func TestZTPolicyCLIEndToEnd(t *testing.T) {
 	if !strings.Contains(out.String(), "privilege_change: expanded") {
 		t.Fatalf("unexpected diff output: %s", out.String())
 	}
+}
 
-	// 7. discover stub
-	out.Reset()
-	errBuf.Reset()
-	if code := run([]string{"discover"}, &out, &errBuf); code != 0 {
-		t.Fatalf("discover failed (%d): %s", code, errBuf.String())
+func TestKeygenPreservesExistingKeyring(t *testing.T) {
+	dir := t.TempDir()
+	priv, pub := filepath.Join(dir, "private"), filepath.Join(dir, "public")
+	if err := os.WriteFile(pub, []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "needs the sandbox") {
-		t.Fatalf("unexpected discover output: %s", out.String())
+	var out, diag bytes.Buffer
+	if run([]string{"keygen", "--out-key", priv, "--out-pub", pub}, &out, &diag) == 0 {
+		t.Fatal("replaced an existing keyring")
+	}
+	if _, err := os.Stat(priv); !os.IsNotExist(err) {
+		t.Fatalf("left orphaned private key: %v", err)
+	}
+	if b, err := os.ReadFile(pub); err != nil || string(b) != "existing" {
+		t.Fatal("keyring changed")
 	}
 }

@@ -5,7 +5,7 @@
 # The injection classifier is our own fine-tune of BAAI/bge-small-en-v1.5 (MIT), produced by train/colab_bakeoff.py
 # from the cmd/zt-train export and published as this repository's release asset (DETECT §5.3). The archive is verified,
 # then each file is extracted and verified (the same checksums as deploy/classifier.sha256).
-archive/classifier-bge-small-ft.tar.gz 114512d08fd2307e9764833b77980ea449731625510183d2a0ebb3bb578059d0 https://github.com/aarush323/zscalerthon/releases/download/classifier-bge-small-ft-2026-11-30/classifier-bge-small-ft.tar.gz
+archive/classifier-bge-small-ft.tar.gz 114512d08fd2307e9764833b77980ea449731625510183d2a0ebb3bb578059d0 https://github.com/aarush323/arcus/releases/download/classifier-bge-small-ft-2026-11-30/classifier-bge-small-ft.tar.gz
 models/classifier/model.onnx a2b1aaab69003e4881a7aba152833d0348383b8cba194cabd82a649bf4cdf3f6 untar:archive/classifier-bge-small-ft.tar.gz:model.onnx
 models/classifier/tokenizer.json 1b19820b21bee2ab9a5d3f2ac461f9517c4589536c7d751d60d38877993c5e8b untar:archive/classifier-bge-small-ft.tar.gz:tokenizer.json
 models/classifier/config.json 20ec19de2a9f6d2ce08a40d2357c65210b3dfd10e011360eb360c2419913f063 untar:archive/classifier-bge-small-ft.tar.gz:config.json

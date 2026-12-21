@@ -1,0 +1,4 @@
+interface:
+  display_name: "Arcus setup"
+  short_description: "Connect an MCP client and verify Arcus decisions"
+  default_prompt: "Use $arcus-setup to check my Arcus connection and show the proposed client settings without invoking tools or changing policy."

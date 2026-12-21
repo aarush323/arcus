@@ -43,6 +43,7 @@ func run() error {
 	tlsCert := fs.String("tls-cert", "", "TLS server certificate PEM path")
 	tlsKey := fs.String("tls-key", "", "TLS server private key PEM path")
 	tlsClientCA := fs.String("tls-client-ca", "", "CA bundle for mTLS client certificate verification")
+	operatorsFile := fs.String("operators-file", "", "private JSON operator list (requires TLS, mutually exclusive with --auth-token-file)")
 	authTokenFile := fs.String("auth-token-file", "", "file containing the dashboard bearer/Basic auth token")
 	metricsCA := fs.String("metrics-ca", "", "CA bundle for verifying the broker /metrics TLS certificate")
 	metricsCert := fs.String("metrics-cert", "", "client certificate PEM for broker /metrics mTLS")
@@ -84,6 +85,7 @@ func run() error {
 		TLSCertPath:        *tlsCert,
 		TLSKeyPath:         *tlsKey,
 		TLSClientCAPath:    *tlsClientCA,
+		OperatorsFile:      *operatorsFile,
 		AuthTokenPath:      *authTokenFile,
 		MetricsCAPath:      *metricsCA,
 		MetricsCertPath:    *metricsCert,

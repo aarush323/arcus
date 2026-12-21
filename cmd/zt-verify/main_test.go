@@ -342,3 +342,65 @@ func TestCLICheckSandboxAutoDetectAndTamper(t *testing.T) {
 		t.Fatalf("unexpected tamper output: %s", out.String())
 	}
 }
+
+func TestKeygen(t *testing.T) {
+	dir := t.TempDir()
+	key, pub := filepath.Join(dir, "key"), filepath.Join(dir, "pub")
+	invoke := func(name, k, p string, want int) {
+		t.Helper()
+		var out, diag bytes.Buffer
+		code := run([]string{"keygen", "--name", name, "--out-key", k, "--out-pub", p}, &out, &diag)
+		if code != want || out.Len() != 0 || (want == exitOK) != (diag.Len() == 0) || strings.Contains(diag.String(), "PRIVATE+KEY") {
+			t.Fatalf("unexpected keygen result: code %d, output lengths %d/%d", code, out.Len(), diag.Len())
+		}
+	}
+	invoke("broker", key, pub, exitOK)
+	for _, path := range []string{key, pub} {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Fatal("expected private file", path)
+		}
+	}
+	signer, err := audit.LoadSigner(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring, err := audit.LoadVerifiers(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := ring.Verifier("broker", signer.KeyHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := []byte("test checkpoint")
+	sig, err := signer.Sign(msg)
+	if err != nil || !verifier.Verify(msg, sig) {
+		t.Fatal("key pair mismatch")
+	}
+	fresh := filepath.Join(dir, "fresh")
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(fresh, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, existing := range []string{key, pub, link} {
+		before, err := os.Lstat(existing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		invoke("other", fresh, existing, exitUsageOrIO)
+		invoke("other", existing, fresh, exitUsageOrIO)
+		after, err := os.Lstat(existing)
+		if err != nil || !os.SameFile(before, after) {
+			t.Fatal("changed existing path")
+		}
+		if _, err := os.Lstat(fresh); !os.IsNotExist(err) {
+			t.Fatal("unexpected leftover file")
+		}
+	}
+	invoke("broker", fresh, fresh, exitUsageOrIO)
+	invoke("broker", fresh, filepath.Join(dir, "absent", "pub"), exitUsageOrIO)
+	if _, err := os.Lstat(fresh); !os.IsNotExist(err) {
+		t.Fatal("failed to clean up key")
+	}
+}

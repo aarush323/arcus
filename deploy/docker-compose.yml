@@ -159,7 +159,7 @@ services:
       - --effects
       - /var/lib/acmesim/effects.jsonl
       - --era
-      - "2026-07-28"
+      - "${ZT_SIM_ERA:-2026-07-28}"
       # Demo scenario: one support-inbox message (MSG-003-0004) carries an indirect prompt injection.
       - --inject
       - /opt/acmesim/demo-inject.json
@@ -396,6 +396,10 @@ services:
       - /var/lib/zt/soc-keys/soc.crt
       - --tls-key
       - /var/lib/zt/soc-keys/soc.key
+      - --policy
+      - /var/lib/zt/policy/acme.yaml
+      - --policy-pubkey
+      - /var/lib/zt/public/policy.pub
       - --auth-token-file
       - /var/lib/zt/soc-keys/soc.token
       - --metrics-url
@@ -416,6 +420,7 @@ services:
     volumes:
       - zt_public_keys:/var/lib/zt/public:ro
       - zt_soc_keys:/var/lib/zt/soc-keys:ro
+      - zt_policy:/var/lib/zt/policy:ro
       - zt_audit:/var/lib/zt/audit:ro
       - zt_witness:/var/lib/zt/witness:ro
     networks:

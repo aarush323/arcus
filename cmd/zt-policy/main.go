@@ -13,6 +13,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/aarush323/zscalerthon/internal/keyfiles"
 	"github.com/aarush323/zscalerthon/internal/policy"
 )
 
@@ -48,8 +49,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "suggest":
 		return cmdSuggest(rest, stdout, stderr)
 	case "discover":
-		fmt.Fprintln(stdout, "discover: needs the sandbox")
-		return 0
+		return cmdDiscover(rest, stdout, stderr)
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return 0
@@ -75,7 +75,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "          [--out <path>] [--key <priv> --key-id <id>] [--keyring <pub>] [--require-signed-pins]")
 	fmt.Fprintln(w, "                                                          Write the pins of the current definitions and sign the bundle")
 	fmt.Fprintln(w, "  suggest --log <audit.jsonl> --pubkey <pub> --policy <yaml> --out <yaml>  Propose a monotonic tightening from a verified audit log")
-	fmt.Fprintln(w, "  discover                                                Discover upstream MCP tools (needs the sandbox)")
+	fmt.Fprintln(w, "  discover --definition <file.json> [--server <label>]    Inventory a local tool or complete tools/list as JSON")
 }
 
 func cmdLint(args []string, stdout, stderr io.Writer) int {
@@ -153,7 +153,7 @@ func cmdKeygen(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *outKey == "" || *outPub == "" || *keyID == "" {
+	if fs.NArg() != 0 || *outKey == "" || *outPub == "" || *keyID == "" {
 		fmt.Fprintln(stderr, "usage: zt-policy keygen --key-id <id> --out-key <priv> --out-pub <pub>")
 		return 2
 	}
@@ -162,19 +162,13 @@ func cmdKeygen(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "generate keypair: %v\n", err)
 		return 1
 	}
-	if err := os.WriteFile(*outKey, policy.EncodePrivateKey(priv), 0o600); err != nil {
-		fmt.Fprintf(stderr, "write private key: %v\n", err)
-		return 1
-	}
-	// The keyring is a JSON document under any file name; the demo stack keeps it as policy.pub and points the broker
-	// at it with ZT_POLICY_PUBKEY_PATH.
 	keyringJSON, err := policy.MarshalKeyring(map[string]ed25519.PublicKey{*keyID: pub})
 	if err != nil {
 		fmt.Fprintf(stderr, "marshal keyring: %v\n", err)
 		return 1
 	}
-	if err := os.WriteFile(*outPub, append(keyringJSON, '\n'), 0o644); err != nil { // #nosec G306 -- public keyring, read by the broker under another uid
-		fmt.Fprintf(stderr, "write keyring: %v\n", err)
+	if err := keyfiles.CreatePair(*outKey, *outPub, policy.EncodePrivateKey(priv), append(keyringJSON, '\n')); err != nil {
+		fmt.Fprintf(stderr, "write policy keys: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "Generated Ed25519 keypair %q -> priv=%s pub=%s\n", *keyID, *outKey, *outPub)

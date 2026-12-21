@@ -11,6 +11,7 @@ import (
 	"os"
 
 	"github.com/aarush323/zscalerthon/internal/audit"
+	"github.com/aarush323/zscalerthon/internal/keyfiles"
 )
 
 const (
@@ -29,6 +30,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitUsageOrIO
 	}
 	switch args[0] {
+	case "keygen":
+		return runKeygen(args[1:], stderr)
 	case "check":
 		return runCheck(args[1:], stdout, stderr)
 	case "inspect":
@@ -47,6 +50,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
+	fmt.Fprintln(w, "  zt-verify keygen --name <key-id> --out-key <new-file> --out-pub <new-file>")
 	fmt.Fprintln(w, "  zt-verify check   --log <file> | --log-dir <dir> [--pubkey <keyring>] [--format auto|native|sandbox] [--checkpoints <dir>] [--witness-pubkey <file>] [--anchor <file-or-dir>] [--allow-partial-tail] [--fail-fast] [--json]")
 	fmt.Fprintln(w, "  zt-verify inspect --log <file> --seq <N> [--json]")
 	fmt.Fprintln(w, "  zt-verify export  --log <file> | --log-dir <dir> --pubkey <keyring> --format ocsf|ocsf-findings|ecs [--checkpoints <dir>] [--witness-pubkey <file>] [--anchor <file-or-dir>]")
@@ -234,6 +238,39 @@ func runExport(args []string, stdout, stderr io.Writer) int {
 	if report.ExitCode != 0 {
 		fmt.Fprint(stderr, audit.FormatReportHuman(report))
 		return exitTamperDetected
+	}
+	return exitOK
+}
+
+func runKeygen(args []string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	name := fs.String("name", "", "C2SP Ed25519 signer name")
+	key := fs.String("out-key", "", "new private signing key file")
+	pub := fs.String("out-pub", "", "new public verification key file")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitOK
+		}
+		return exitUsageOrIO
+	}
+	if fs.NArg() != 0 || *name == "" || *key == "" || *pub == "" {
+		fs.Usage()
+		return exitUsageOrIO
+	}
+	// The keyring parser skips lines beginning with a comment marker.
+	if (*name)[0] == '#' {
+		fmt.Fprintln(stderr, "keygen: name cannot start with #")
+		return exitUsageOrIO
+	}
+	secret, public, err := audit.GenerateKeypair(*name)
+	if err != nil {
+		fmt.Fprintf(stderr, "keygen: %v\n", err)
+		return exitUsageOrIO
+	}
+	if err := keyfiles.CreatePair(*key, *pub, []byte(secret+"\n"), []byte(public+"\n")); err != nil {
+		fmt.Fprintf(stderr, "keygen: %v\n", err)
+		return exitUsageOrIO
 	}
 	return exitOK
 }
